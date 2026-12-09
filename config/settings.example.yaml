@@ -1,0 +1,26 @@
+# คัดลอกเป็น config/settings.yaml แล้วแก้ค่า (ไฟล์ settings.yaml ไม่ถูก commit)
+broker:
+  # ชื่อ symbol ขึ้นกับโบรกเกอร์ เช่น Pepperstone: US30, US500, NAS100 / Exness: US30, US500, USTEC
+  symbols: [US500, US30, USTEC]
+  demo_only: true          # ถ้าเป็น true บอทจะปฏิเสธบัญชีจริง
+
+style: swing               # swing | intraday
+
+risk:
+  risk_per_trade_pct: 1.0
+  max_daily_loss_pct: 3.0
+  max_weekly_loss_pct: 6.0
+  max_drawdown_pct: 15.0
+  max_open_positions: 3
+  max_leverage: 2.0
+
+ai_filter:
+  enabled: true
+  model: claude-sonnet-5-5
+  min_confidence: 0.6
+  timeout_sec: 20
+  on_error: reject         # ถ้าเรียก AI ไม่สำเร็จ ให้ไม่เทรด
+
+backtest:
+  spread_points: 1.5
+  initial_equity: 100.0
