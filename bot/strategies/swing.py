@@ -10,10 +10,14 @@ def regime_on(d1: pd.DataFrame) -> pd.Series:
     return d1["close"] > ema(d1["close"], 200)
 
 
+def _closed_regime(d1: pd.DataFrame, idx: pd.DatetimeIndex):
+    """regime ของวันที่ปิดแล้วก่อนหน้า (ไม่มองอนาคต) เป็น numpy bool"""
+    reg = regime_on(d1).shift(1).astype("boolean").fillna(False).astype(bool)
+    return reg.reindex(idx.normalize()).fillna(False).astype(bool).to_numpy()
+
+
 def generate(symbol: str, h4: pd.DataFrame, d1: pd.DataFrame, atr_mult: float = 2.0) -> list[Signal]:
-    reg = regime_on(d1)
-    # ใช้ค่า regime ของวันที่ปิดแล้วก่อนหน้าเท่านั้น (ไม่มองอนาคต)
-    reg_h4 = reg.shift(1).reindex(h4.index.normalize()).fillna(False).to_numpy()
+    reg_h4 = _closed_regime(d1, h4.index)
     e20, e50 = ema(h4["close"], 20), ema(h4["close"], 50)
     r2, a = rsi(h4["close"], 2), atr(h4, 14)
     cross = (e20 > e50) & (e20.shift() <= e50.shift())
@@ -29,5 +33,5 @@ def generate(symbol: str, h4: pd.DataFrame, d1: pd.DataFrame, atr_mult: float = 
 
 
 def exit_mask(h4: pd.DataFrame, d1: pd.DataFrame) -> pd.Series:
-    reg = regime_on(d1).shift(1).reindex(h4.index.normalize()).fillna(False).to_numpy()
-    return (h4["close"] < ema(h4["close"], 50)) | ~pd.Series(reg, index=h4.index)
+    reg = pd.Series(_closed_regime(d1, h4.index), index=h4.index)
+    return (h4["close"] < ema(h4["close"], 50)) | ~reg
