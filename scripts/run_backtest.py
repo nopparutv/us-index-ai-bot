@@ -1,0 +1,81 @@
+"""รัน backtest swing กับ intraday บนข้อมูลใน data/ แล้วพิมพ์ตารางเทียบกับเกณฑ์ด่าน 1
+ค่าเริ่มต้นใช้เฉพาะช่วง DEV (70% แรกของข้อมูล) ช่วง HOLDOUT (30% หลัง) เปิดดูครั้งเดียวด้วย --holdout
+    python -m scripts.run_backtest --symbols US500 US30 USTEC --equity 1000"""
+import argparse
+
+import numpy as np
+import pandas as pd
+
+from bot import backtest
+from bot.data import load_bars, load_spec
+from bot.risk import RiskLimits, RiskManager
+from bot.strategies import intraday, swing
+
+GATE = {"sharpe": 1.0, "max_dd_pct": 15.0, "min_trades": 100}
+
+
+def split(df: pd.DataFrame, cut: pd.Timestamp, holdout: bool) -> pd.DataFrame:
+    return df[df.index >= cut] if holdout else df[df.index < cut]
+
+
+def sharpe(curve: pd.Series) -> float:
+    daily = curve.resample("1D").last().dropna().pct_change().dropna()
+    return float(daily.mean() / daily.std() * np.sqrt(252)) if daily.std() > 0 else 0.0
+
+
+def session_close_mask(m15: pd.DataFrame) -> pd.Series:
+    ny = m15.index.tz_convert("America/New_York")
+    mins = ny.hour * 60 + ny.minute
+    return pd.Series((mins >= 15 * 60 + 45) | (mins < 9 * 60 + 30), index=m15.index)
+
+
+def run_style(style: str, sym: str, holdout: bool, equity: float, spread_mult: float):
+    spec, extra = load_spec(sym)
+    spread = extra.get("spread_points_now", 0) * extra.get("point", 0) * spread_mult
+    rm = RiskManager(RiskLimits())
+    if style == "swing":
+        h4, d1 = load_bars(sym, "H4"), load_bars(sym, "D1")
+        cut = h4.index[int(len(h4) * 0.7)]
+        h4, d1 = split(h4, cut, holdout), d1  # d1 ใช้แค่ค่าที่ปิดก่อนแท่ง H4 จึงไม่รั่ว
+        sigs = swing.generate(sym, h4, d1)
+        return backtest.run(h4, sigs, spec, rm, equity, spread, swing.exit_mask(h4, d1))
+    m15, h1 = load_bars(sym, "M15"), load_bars(sym, "H1")
+    cut = m15.index[int(len(m15) * 0.7)]
+    m15 = split(m15, cut, holdout)
+    sigs = intraday.generate(sym, m15, h1)
+    return backtest.run(m15, sigs, spec, rm, equity, spread, session_close_mask(m15))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--symbols", nargs="+", required=True)
+    ap.add_argument("--equity", type=float, default=1000.0)
+    ap.add_argument("--holdout", action="store_true", help="ดูช่วง HOLDOUT (ทำครั้งเดียวหลังล็อกกฎแล้ว)")
+    a = ap.parse_args()
+    rows = []
+    for style in ("swing", "intraday"):
+        for mult in (1.0, 1.5):
+            all_trades, curves = [], []
+            for sym in a.symbols:
+                try:
+                    tr, cv = run_style(style, sym, a.holdout, a.equity / len(a.symbols), mult)
+                except FileNotFoundError as e:
+                    print(f"ข้าม {style} {sym}: ไม่พบไฟล์ {e.filename}")
+                    continue
+                all_trades += tr
+                curves.append(cv.resample("1D").last().ffill())
+            if not curves:
+                continue
+            curve = pd.concat(curves, axis=1).ffill().bfill().sum(axis=1)
+            s = backtest.summary(all_trades, curve)
+            s.update(style=style, spread_x=mult, sharpe=round(sharpe(curve), 2))
+            s["gate1"] = (s["sharpe"] > GATE["sharpe"] and s["max_dd_pct"] < GATE["max_dd_pct"]
+                          and s["trades"] >= GATE["min_trades"])
+            rows.append(s)
+    print(f"ช่วงข้อมูล: {'HOLDOUT' if a.holdout else 'DEV'} · ทุนเริ่ม {a.equity}")
+    print(pd.DataFrame(rows)[["style", "spread_x", "trades", "net", "win_rate", "profit_factor",
+                              "max_dd_pct", "sharpe", "final_equity", "gate1"]].to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()
