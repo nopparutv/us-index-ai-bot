@@ -23,10 +23,11 @@ def sharpe(curve: pd.Series) -> float:
     return float(daily.mean() / daily.std() * np.sqrt(252)) if daily.std() > 0 else 0.0
 
 
-def run_style(style: str, sym: str, holdout: bool, equity: float, spread_mult: float, skipped: list):
+def run_style(style: str, sym: str, holdout: bool, equity: float, spread_mult: float, skipped: list,
+              limits: RiskLimits | None = None):
     spec, extra = load_spec(sym)
     spread = extra.get("spread_points_now", 0) * extra.get("point", 0) * spread_mult
-    rm = RiskManager(RiskLimits())
+    rm = RiskManager(limits or RiskLimits())
     costs = {"swap_long": extra.get("swap_long_price", 0.0), "swap_short": extra.get("swap_short_price", 0.0),
              "swap_long_pct": extra.get("swap_long_pct", 0.0), "swap_short_pct": extra.get("swap_short_pct", 0.0),
              "skipped": skipped}
