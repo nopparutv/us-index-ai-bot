@@ -172,3 +172,20 @@ def test_noise_works_on_m30_and_other_sessions():
     dax, exits = session.noise("X", m15, tz="Europe/Berlin", open_=9 * 60, close=17 * 60 + 30)
     local = [(s.time + pd.Timedelta(minutes=15)).tz_convert("Europe/Berlin") for s in dax]
     assert local and all(9 * 60 + 30 <= t.hour * 60 + t.minute < 17 * 60 + 30 for t in local)
+
+
+def test_stock_runner_ignores_holdout_bars(tmp_path, monkeypatch, capsys):
+    from bot.data import save_bars, save_spec
+    from scripts import stocks
+    m15 = _m15(120)
+    m15.index = m15.index + (stocks.HOLDOUT_START - m15.index[len(m15) // 2]).floor("7D")
+    m15["spread"] = 2
+    for sym in ("A", "B"):
+        save_bars(m15, sym, "M15", tmp_path)
+        save_spec(SPEC, sym, {"point": 0.01}, tmp_path)
+    monkeypatch.setattr(stocks, "ROOT", tmp_path)
+    monkeypatch.setattr(stocks, "universe", lambda: ["A", "B", "MISSING"])
+    _, trades, _, _ = stocks.symbol_trades("A", 1.0)
+    assert trades and all(t.exit_time < stocks.HOLDOUT_START for t in trades)
+    stocks.run()
+    assert "ใช้ 2 จาก 3 ตัว" in capsys.readouterr().out
