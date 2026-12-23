@@ -139,3 +139,13 @@ def test_noise_bounds_survive_an_early_close_day():
                           if s.time.date() > day and s.time.tz_convert("America/New_York").hour >= 14]
     assert after(m15) and after(cut)
     assert after(cut)[0] == after(m15)[0]
+
+
+def test_forward_log_counts_only_trades_after_the_lock_date():
+    from scripts import forward_log
+    m15 = _m15()
+    m15.index = m15.index + (pd.Timestamp("2026-11-24", tz="UTC") - pd.Timestamp("2024-01-02", tz="UTC"))
+    signals, trades, _ = forward_log.forward("X", m15, SPEC, 0.4, 100000, {})
+    assert trades and all(s.time >= forward_log.START for s in signals)
+    assert all(t.entry_time >= forward_log.START for t in trades)
+    assert forward_log.forward("X", m15[m15.index < forward_log.START], SPEC, 0.4, 100000, {})[1] == []
