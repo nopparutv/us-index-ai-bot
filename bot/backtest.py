@@ -1,6 +1,9 @@
 """Backtest แบบง่ายและเข้มงวด
 - ตัดสินใจตอนแท่งปิด, เข้าที่ราคาเปิดแท่งถัดไป บวก/ลบ spread ครึ่งหนึ่ง
 - stop / take profit ตรวจจาก high/low ของแท่ง ถ้าโดนทั้งคู่ในแท่งเดียวกัน ถือว่าโดน stop ก่อน
+- ถ้าราคาเปิดกระโดดข้าม stop จะ fill ที่ราคาเปิด (แย่กว่า stop)
+- คิด swap ต่อคืนที่ถือข้ามวัน (นับตามวันปฏิทิน จึงรวมสุดสัปดาห์)
+- equity curve คิดกำไรขาดทุนที่ยังไม่ปิดด้วย (mark-to-market)
 - ถือได้ทีละ 1 สถานะต่อ symbol"""
 from dataclasses import dataclass
 
@@ -26,7 +29,10 @@ class Trade:
 
 
 def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskManager,
-        initial_equity: float, spread: float, exit_mask: pd.Series | None = None) -> tuple[list[Trade], pd.Series]:
+        initial_equity: float, spread: float, exit_mask: pd.Series | None = None,
+        swap_long: float = 0.0, swap_short: float = 0.0,
+        skipped: list | None = None) -> tuple[list[Trade], pd.Series]:
+    """swap_long / swap_short = ต้นทุนต่อคืนเป็นหน่วยราคา (บวก = เสียเงิน)"""
     sig_at = {s.time: s for s in signals}
     equity, peak = initial_equity, initial_equity
     day_start = week_start = initial_equity
@@ -47,7 +53,10 @@ def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskM
         if pending is not None and pos is None:
             ok, _ = risk.can_open(equity=equity, peak_equity=peak, day_start_equity=day_start,
                                   week_start_equity=week_start, open_positions=0)
-            lots = risk.position_size(equity, pending.stop_distance, spec, pending.meta.get("ai_scale", 1.0))
+            lots = risk.position_size(equity, pending.stop_distance, spec, pending.meta.get("ai_scale", 1.0),
+                                      price=float(row["open"]))
+            if lots <= 0 and skipped is not None:
+                skipped.append(pending)
             if ok and lots > 0:
                 sgn = 1 if pending.side == "buy" else -1
                 entry = row["open"] + sgn * spread / 2
@@ -61,7 +70,7 @@ def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskM
             hit_tp = pos.tp is not None and (row["high"] >= pos.tp if sgn > 0 else row["low"] <= pos.tp)
             px, why = None, ""
             if hit_stop:
-                px, why = pos.stop, "stop"
+                px, why = (min(pos.stop, row["open"]) if sgn > 0 else max(pos.stop, row["open"])), "stop"
             elif hit_tp:
                 px, why = pos.tp, "tp"
             elif exit_mask is not None and bool(exit_mask.iloc[i]) and i + 1 < len(idx):
@@ -69,12 +78,19 @@ def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskM
             if px is not None:
                 exit_px = px - sgn * spread / 2
                 pos.exit_time, pos.exit, pos.reason = t, exit_px, why
-                pos.pnl = sgn * (exit_px - pos.entry) * pos.lots * spec.contract_size
+                exit_t = idx[i + 1] if why == "rule" else t
+                nights = (pd.Timestamp(exit_t).date() - pd.Timestamp(pos.entry_time).date()).days
+                swap = nights * (swap_long if sgn > 0 else swap_short)
+                pos.pnl = (sgn * (exit_px - pos.entry) - swap) * pos.lots * spec.contract_size
                 equity += pos.pnl
                 trades.append(pos)
                 pos = None
-        peak = max(peak, equity)
-        curve.append(equity)
+        marked = equity
+        if pos is not None:
+            sgn = 1 if pos.side == "buy" else -1
+            marked += sgn * (row["close"] - pos.entry) * pos.lots * spec.contract_size
+        peak = max(peak, marked)
+        curve.append(marked)
         # 3) สัญญาณที่แท่งนี้ปิด -> เข้าแท่งถัดไป
         if t in sig_at and pos is None:
             pending = sig_at[t]

@@ -34,6 +34,7 @@ pytest
 ## เดือนที่ 1: backtest
 1. เปิด MT5 และล็อกอินบัญชี **demo** ของโบรกเกอร์ที่เลือก
 2. ดูชื่อ symbol ดัชนีใน Market Watch แล้วรัน
-   `python -m scripts.export_mt5 --symbols US500 US30 USTEC`
+   `python -m scripts.export_mt5 --symbols US500 US30 USTEC --server-time ny7`
+   (ใช้ `ny7` ถ้าเวลาใน Market Watch คือ GMT+2/+3, ใช้ `utc` ถ้าเป็น UTC)
 3. รัน `python -m scripts.run_backtest --symbols US500 US30 USTEC --equity 1000`
    ผลที่ได้เป็นช่วง DEV (70% แรก) ห้ามปรับกฎโดยดูช่วง HOLDOUT

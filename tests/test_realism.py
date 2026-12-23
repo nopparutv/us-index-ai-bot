@@ -1,0 +1,47 @@
+import pandas as pd
+
+from bot import backtest
+from bot.risk import RiskLimits, RiskManager, SymbolSpec
+from bot.servertime import to_utc
+from bot.signals import Signal
+from bot.strategies import intraday
+
+SPEC = SymbolSpec(contract_size=1.0, volume_min=0.01, volume_step=0.01, volume_max=50)
+
+
+def _b(rows, freq="1D"):
+    idx = pd.date_range("2024-01-01", periods=len(rows), freq=freq, tz="UTC")
+    return pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx)
+
+
+def test_gap_through_stop_fills_at_open_and_swap_is_charged():
+    b = _b([(100, 101, 99, 100), (100, 101, 99, 100), (90, 91, 89, 90)])
+    sig = Signal(b.index[0], "X", "buy", 5.0, "t")
+    trades, _ = backtest.run(b, [sig], SPEC, RiskManager(RiskLimits()), 1000, 0.0, swap_long=1.0)
+    t = trades[0]
+    assert t.exit == 90 and t.pnl == (90 - 100 - 1.0) * t.lots
+
+
+def test_open_loss_counts_in_drawdown():
+    b = _b([(100, 101, 99, 100), (100, 101, 97, 97), (97, 101, 97, 100)])
+    sig = Signal(b.index[0], "X", "buy", 5.0, "t")
+    trades, curve = backtest.run(b, [sig], SPEC, RiskManager(RiskLimits()), 1000, 0.0)
+    assert not trades and curve.iloc[1] < 1000
+
+
+def test_leverage_cap():
+    rm = RiskManager(RiskLimits(max_leverage=2.0))
+    assert rm.position_size(100, 10, SPEC, price=45000) == 0.0   # 0.01 lot = 450 USD > 200
+    assert rm.position_size(1000, 10, SPEC, price=5000) == 0.4   # 2000 / 5000
+
+
+def test_server_time_new_york_plus_7():
+    t = lambda s: pd.Series([int(pd.Timestamp(s).timestamp())])
+    assert to_utc(t("2024-01-15 16:30"), "ny7")[0] == pd.Timestamp("2024-01-15 14:30", tz="UTC")
+    assert to_utc(t("2024-07-15 16:30"), "ny7")[0] == pd.Timestamp("2024-07-15 13:30", tz="UTC")
+
+
+def test_intraday_exit_fills_at_1545_new_york():
+    idx = pd.date_range("2024-01-02 15:15", periods=3, freq="15min", tz="America/New_York").tz_convert("UTC")
+    m = intraday.exit_mask(pd.DataFrame(index=idx))
+    assert list(m) == [False, True, True]

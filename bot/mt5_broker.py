@@ -3,12 +3,15 @@
 import pandas as pd
 
 from bot.risk import SymbolSpec
+from bot.servertime import to_utc
 
 TIMEFRAMES = {"M15": "TIMEFRAME_M15", "H1": "TIMEFRAME_H1", "H4": "TIMEFRAME_H4", "D1": "TIMEFRAME_D1"}
 
 
 class MT5Broker:
-    def __init__(self, demo_only: bool = True):
+    def __init__(self, server_time: str, demo_only: bool = True):
+        """server_time = เวลาของเซิร์ฟเวอร์โบรกเกอร์: "utc" หรือ "ny7" (ดู bot/servertime.py)"""
+        self.server_time = server_time
         import MetaTrader5 as mt5
         self.mt5 = mt5
         if not mt5.initialize():
@@ -26,7 +29,7 @@ class MT5Broker:
         if rates is None:
             raise RuntimeError(f"ดึงราคา {symbol} {timeframe} ไม่ได้: {self.mt5.last_error()}")
         df = pd.DataFrame(rates)
-        df.index = pd.to_datetime(df["time"], unit="s", utc=True)
+        df.index = to_utc(df["time"], self.server_time)
         return df[["open", "high", "low", "close", "tick_volume", "spread"]]
 
     def spec(self, symbol: str) -> SymbolSpec:

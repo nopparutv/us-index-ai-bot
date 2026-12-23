@@ -11,9 +11,11 @@ def regime_on(d1: pd.DataFrame) -> pd.Series:
 
 
 def _closed_regime(d1: pd.DataFrame, idx: pd.DatetimeIndex):
-    """regime ของวันที่ปิดแล้วก่อนหน้า (ไม่มองอนาคต) เป็น numpy bool"""
-    reg = regime_on(d1).shift(1).astype("boolean").fillna(False).astype(bool)
-    return reg.reindex(idx.normalize()).fillna(False).astype(bool).to_numpy()
+    """regime ของแท่ง D1 ที่ปิดแล้ว ณ เวลาเปิดของแต่ละแท่ง (ไม่มองอนาคต) เป็น numpy bool
+    ใช้ได้ทั้ง D1 ที่เริ่ม 00:00 UTC และ D1 ของโบรกเกอร์ที่เริ่ม 21:00/22:00 UTC"""
+    reg = regime_on(d1).astype(float)
+    reg.index = d1.index + pd.Timedelta(days=1)  # เวลาที่แท่งนั้นปิด
+    return reg.reindex(idx, method="ffill").fillna(0.0).astype(bool).to_numpy()
 
 
 def generate(symbol: str, h4: pd.DataFrame, d1: pd.DataFrame, atr_mult: float = 2.0) -> list[Signal]:

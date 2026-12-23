@@ -11,13 +11,23 @@ TFS = {"D1": 5000, "H4": 20000, "H1": 50000, "M15": 100000}
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbols", nargs="+", required=True)
+    ap.add_argument("--server-time", choices=["utc", "ny7"], required=True,
+                    help="เวลาเซิร์ฟเวอร์ใน Market Watch: utc = ตรงกับ UTC, ny7 = เวลา New York + 7 ชม. (GMT+2/+3)")
     a = ap.parse_args()
-    br = MT5Broker(demo_only=True)
+    br = MT5Broker(a.server_time, demo_only=True)
     for sym in a.symbols:
         spec = br.spec(sym)
         info = br.mt5.symbol_info(sym)
-        save_spec(spec, sym, {"point": info.point, "digits": info.digits, "spread_points_now": info.spread,
-                              "currency_profit": info.currency_profit})
+        extra = {"point": info.point, "digits": info.digits, "spread_points_now": info.spread,
+                 "currency_profit": info.currency_profit, "swap_mode": info.swap_mode,
+                 "swap_long_raw": info.swap_long, "swap_short_raw": info.swap_short}
+        if info.swap_mode == br.mt5.SYMBOL_SWAP_MODE_POINTS:
+            # MT5: ค่าติดลบ = ถูกหัก; backtest ใช้ค่าบวก = ต้นทุน
+            extra["swap_long_price"] = -info.swap_long * info.point
+            extra["swap_short_price"] = -info.swap_short * info.point
+        else:
+            print(f"{sym}: swap_mode={info.swap_mode} แปลงอัตโนมัติไม่ได้ ให้ใส่ swap_long_price/swap_short_price ใน spec.json เอง")
+        save_spec(spec, sym, extra)
         for tf, n in TFS.items():
             try:
                 df = br.bars(sym, tf, n)

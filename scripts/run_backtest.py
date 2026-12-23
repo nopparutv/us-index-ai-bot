@@ -23,27 +23,23 @@ def sharpe(curve: pd.Series) -> float:
     return float(daily.mean() / daily.std() * np.sqrt(252)) if daily.std() > 0 else 0.0
 
 
-def session_close_mask(m15: pd.DataFrame) -> pd.Series:
-    ny = m15.index.tz_convert("America/New_York")
-    mins = ny.hour * 60 + ny.minute
-    return pd.Series((mins >= 15 * 60 + 45) | (mins < 9 * 60 + 30), index=m15.index)
-
-
-def run_style(style: str, sym: str, holdout: bool, equity: float, spread_mult: float):
+def run_style(style: str, sym: str, holdout: bool, equity: float, spread_mult: float, skipped: list):
     spec, extra = load_spec(sym)
     spread = extra.get("spread_points_now", 0) * extra.get("point", 0) * spread_mult
     rm = RiskManager(RiskLimits())
+    costs = {"swap_long": extra.get("swap_long_price", 0.0), "swap_short": extra.get("swap_short_price", 0.0),
+             "skipped": skipped}
     if style == "swing":
         h4, d1 = load_bars(sym, "H4"), load_bars(sym, "D1")
         cut = h4.index[int(len(h4) * 0.7)]
         h4, d1 = split(h4, cut, holdout), d1  # d1 ใช้แค่ค่าที่ปิดก่อนแท่ง H4 จึงไม่รั่ว
         sigs = swing.generate(sym, h4, d1)
-        return backtest.run(h4, sigs, spec, rm, equity, spread, swing.exit_mask(h4, d1))
+        return backtest.run(h4, sigs, spec, rm, equity, spread, swing.exit_mask(h4, d1), **costs)
     m15, h1 = load_bars(sym, "M15"), load_bars(sym, "H1")
     cut = m15.index[int(len(m15) * 0.7)]
     m15 = split(m15, cut, holdout)
     sigs = intraday.generate(sym, m15, h1)
-    return backtest.run(m15, sigs, spec, rm, equity, spread, session_close_mask(m15))
+    return backtest.run(m15, sigs, spec, rm, equity, spread, intraday.exit_mask(m15), **costs)
 
 
 def main() -> None:
@@ -55,10 +51,10 @@ def main() -> None:
     rows = []
     for style in ("swing", "intraday"):
         for mult in (1.0, 1.5):
-            all_trades, curves = [], []
+            all_trades, curves, skipped = [], [], []
             for sym in a.symbols:
                 try:
-                    tr, cv = run_style(style, sym, a.holdout, a.equity / len(a.symbols), mult)
+                    tr, cv = run_style(style, sym, a.holdout, a.equity / len(a.symbols), mult, skipped)
                 except FileNotFoundError as e:
                     print(f"ข้าม {style} {sym}: ไม่พบไฟล์ {e.filename}")
                     continue
@@ -68,12 +64,12 @@ def main() -> None:
                 continue
             curve = pd.concat(curves, axis=1).ffill().bfill().sum(axis=1)
             s = backtest.summary(all_trades, curve)
-            s.update(style=style, spread_x=mult, sharpe=round(sharpe(curve), 2))
+            s.update(style=style, spread_x=mult, skipped=len(skipped), sharpe=round(sharpe(curve), 2))
             s["gate1"] = (s["sharpe"] > GATE["sharpe"] and s["max_dd_pct"] < GATE["max_dd_pct"]
                           and s["trades"] >= GATE["min_trades"])
             rows.append(s)
     print(f"ช่วงข้อมูล: {'HOLDOUT' if a.holdout else 'DEV'} · ทุนเริ่ม {a.equity}")
-    print(pd.DataFrame(rows)[["style", "spread_x", "trades", "net", "win_rate", "profit_factor",
+    print(pd.DataFrame(rows)[["style", "spread_x", "trades", "skipped", "net", "win_rate", "profit_factor",
                               "max_dd_pct", "sharpe", "final_equity", "gate1"]].to_string(index=False))
 
 
