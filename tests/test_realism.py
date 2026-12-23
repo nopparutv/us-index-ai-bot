@@ -149,3 +149,14 @@ def test_forward_log_counts_only_trades_after_the_lock_date():
     assert trades and all(s.time >= forward_log.START for s in signals)
     assert all(t.entry_time >= forward_log.START for t in trades)
     assert forward_log.forward("X", m15[m15.index < forward_log.START], SPEC, 0.4, 100000, {})[1] == []
+
+
+def test_pooled_capital_skips_overlapping_signals():
+    from scripts import portfolio
+    t = lambda h: pd.Timestamp(f"2024-01-02 {h}:00", tz="UTC")
+    tr = lambda sym, a, b, pnl: backtest.Trade(sym, "buy", t(a), 100.0, 95.0, None, 1.0, t(b), 101.0, pnl)
+    trades = [tr("A", 15, 17, 1.0), tr("B", 16, 18, -1.0), tr("B", 19, 20, 1.0)]
+    specs = {"A": SPEC, "B": SPEC}
+    one = portfolio.pool(trades, specs, 1000, 1)
+    assert (one["trades"], one["skipped"], one["net"]) == (2, 1, 4.0)  # 2 lot ต่อไม้ ตามเพดาน 1% เสี่ยง stop 5
+    assert portfolio.pool(trades, specs, 1000, 3)["trades"] == 3

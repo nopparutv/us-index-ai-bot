@@ -40,13 +40,22 @@ def main() -> None:
     br = MT5Broker(a.server_time, demo_only=True)
     out = Path(a.out)
     out.mkdir(exist_ok=True)
-    signal_rows, trade_rows, curves, all_trades = [], [], [], []
+    signal_rows, trade_rows = [], []
+    results = {m: ([], []) for m in (1.0, 1.5)}  # spread_x -> (trades, curves)
     for sym, points in SPREAD_POINTS.items():
         spec, info = br.spec(sym), br.mt5.symbol_info(sym)
         m15 = br.bars(sym, "M15", 99990)
         swap = ({"swap_long_pct": -info.swap_long, "swap_short_pct": -info.swap_short}
                 if info.swap_mode in (5, 6) else {})
-        signals, trades, curve = forward(sym, m15, spec, points * info.point, EQUITY / len(SPREAD_POINTS), swap)
+        for mult, (all_trades, curves) in results.items():
+            signals, trades, curve = forward(sym, m15, spec, points * info.point * mult,
+                                             EQUITY / len(SPREAD_POINTS), swap)
+            all_trades += trades
+            if len(curve):
+                curves.append(curve.resample("1D").last().ffill())
+            if mult == 1.0:
+                base = signals, trades
+        signals, trades = base
         live = m15[m15.index >= START]
         print(f"{sym}: แท่งใหม่ {len(live)} · สัญญาณ {len(signals)} · ไม้ปิดแล้ว {len(trades)}"
               + (f" · spread กลางจริง {live['spread'].median():.0f} จุด (ใช้คิด {points})" if len(live) else ""))
@@ -55,23 +64,25 @@ def main() -> None:
         trade_rows += [{"symbol": sym, "side": t.side, "entry_utc": t.entry_time, "entry": t.entry,
                         "exit_utc": t.exit_time, "exit": t.exit, "lots": t.lots, "pnl": round(t.pnl, 2),
                         "reason": t.reason} for t in trades]
-        all_trades += trades
-        if len(curve):
-            curves.append(curve.resample("1D").last().ffill())
     br.mt5.shutdown()
 
-    pd.DataFrame(signal_rows).to_csv(out / "signals.csv", index=False)
-    pd.DataFrame(trade_rows).to_csv(out / "trades.csv", index=False)
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%d-%H%M%S")
+    for name, rows in (("signals", signal_rows), ("trades", trade_rows)):
+        # เก็บสำเนาตามเวลาที่รัน เผื่อโบรกเกอร์แก้ราคาย้อนหลังจะได้เทียบได้
+        for path in (out / f"{name}.csv", out / f"{name}_{stamp}.csv"):
+            pd.DataFrame(rows).to_csv(path, index=False)
     print(f"บันทึกที่ {out.resolve()}")
-    if not all_trades:
+    if not results[1.0][0]:
         print(f"ยังไม่มีไม้ตั้งแต่ {START.date()}")
         return
-    curve = pd.concat(curves, axis=1).ffill().bfill().sum(axis=1)
-    s = backtest.summary(all_trades, curve)
-    s["sharpe"] = round(sharpe(curve), 2)
-    print(pd.Series(s).to_string())
+    for mult, (all_trades, curves) in results.items():
+        curve = pd.concat(curves, axis=1).ffill().bfill().sum(axis=1)
+        s = backtest.summary(all_trades, curve)
+        s["sharpe"] = round(sharpe(curve), 2)  # ค่าที่ใช้ตัดสิน วิธีเดียวกับ backtest
+        s["sharpe_weekdays"] = round(sharpe(curve[curve.index.dayofweek < 5]), 2)  # ดูประกอบเท่านั้น
+        print(f"\n--- spread x{mult} ---\n{pd.Series(s).to_string()}")
     print(f"เกณฑ์ตัดสินวันที่ {JUDGE.date()}: Sharpe > {GATE['sharpe']}, Max DD < {GATE['max_dd_pct']}%, "
-          f"อย่างน้อย {GATE['min_trades']} ไม้ (ก่อนถึงวันนั้นเป็นรายงานระหว่างทาง)")
+          f"อย่างน้อย {GATE['min_trades']} ไม้ ทั้ง spread x1.0 และ x1.5 (ก่อนถึงวันนั้นเป็นรายงานระหว่างทาง)")
 
 
 if __name__ == "__main__":
