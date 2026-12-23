@@ -81,3 +81,17 @@ def test_trim_sparse_when_most_history_is_sparse():
         pd.date_range("2016-01-01", "2018-12-31", freq="4h", tz="UTC"))
     out = trim_sparse(pd.DataFrame({"close": 1.0}, index=idx))
     assert out.index[0] == pd.Timestamp("2016-01-01", tz="UTC")
+
+
+def test_daily_rules_do_not_look_ahead():
+    import numpy as np
+
+    from bot.strategies import daily
+    idx = pd.date_range("2020-01-01", periods=600, freq="1D", tz="UTC")
+    c = 100 + np.cumsum(np.random.default_rng(1).normal(0.1, 1, 600))
+    d1 = pd.DataFrame({"open": c, "high": c + 1, "low": c - 1, "close": c}, index=idx)
+    for rule in (daily.breakout, daily.meanrev):
+        full, full_exit = rule("X", d1)
+        part, part_exit = rule("X", d1.iloc[:400])
+        assert part and [s.time for s in part] == [s.time for s in full if s.time <= idx[399]]
+        assert part_exit.equals(full_exit.iloc[:400])
