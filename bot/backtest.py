@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from bot.nyse import server_day
 from bot.risk import RiskManager, SymbolSpec
 from bot.signals import Signal
 
@@ -27,15 +28,18 @@ class Trade:
     exit: float | None = None
     pnl: float = 0.0
     reason: str = ""
+    swap: float = 0.0
 
 
 def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskManager,
         initial_equity: float, spread: float, exit_mask: pd.Series | None = None,
         swap_long: float = 0.0, swap_short: float = 0.0,
         skipped: list | None = None,
-        swap_long_pct: float = 0.0, swap_short_pct: float = 0.0) -> tuple[list[Trade], pd.Series]:
+        swap_long_pct: float = 0.0, swap_short_pct: float = 0.0,
+        server_nights: bool = False) -> tuple[list[Trade], pd.Series]:
     """swap_long / swap_short = ต้นทุนต่อคืนเป็นหน่วยราคา (บวก = เสียเงิน)
-    swap_*_pct = ต้นทุนเป็น % ต่อปีของราคาเข้า (MT5 swap mode 5/6, ปีละ 360 วัน)"""
+    swap_*_pct = ต้นทุนเป็น % ต่อปีของราคาเข้า (MT5 swap mode 5/6, ปีละ 360 วัน)
+    server_nights = นับคืนตามวันของเซิร์ฟเวอร์ (เปลี่ยนวันที่ 17:00 New York) แทนวัน UTC"""
     sig_at = {s.time: s for s in signals}
     equity, peak = initial_equity, initial_equity
     day_start = week_start = initial_equity
@@ -83,10 +87,15 @@ def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskM
                 exit_px = px - sgn * spread / 2
                 pos.exit_time, pos.exit, pos.reason = t, exit_px, why
                 exit_t = idx[i + 1] if why == "rule" else t
-                nights = (pd.Timestamp(exit_t).date() - pd.Timestamp(pos.entry_time).date()).days
+                if server_nights:
+                    d0, d1 = server_day(pd.DatetimeIndex([pos.entry_time, exit_t]))
+                    nights = (d1 - d0).days
+                else:
+                    nights = (pd.Timestamp(exit_t).date() - pd.Timestamp(pos.entry_time).date()).days
                 per_night = (swap_long + pos.entry * swap_long_pct / 36000) if sgn > 0 else (
                     swap_short + pos.entry * swap_short_pct / 36000)
                 swap = nights * per_night
+                pos.swap = swap * pos.lots * spec.contract_size
                 pos.pnl = (sgn * (exit_px - pos.entry) - swap) * pos.lots * spec.contract_size
                 equity += pos.pnl
                 trades.append(pos)
