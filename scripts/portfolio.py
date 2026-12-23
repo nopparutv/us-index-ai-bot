@@ -1,4 +1,4 @@
-"""เทียบการแบ่งทุน 3 ก้อน กับทุนก้อนเดียวที่ซื้อเฉพาะตัวที่มีสัญญาณ (กฎ noise, ช่วง DEV เท่านั้น)
+"""เทียบการแบ่งทุน 3 ก้อน กับทุนก้อนเดียวที่ซื้อเฉพาะตัวที่มีสัญญาณ (ช่วง DEV เท่านั้น, --style เลือกกฎระหว่างวัน)
 วิเคราะห์เพิ่มตามคำถาม ไม่ใช่การตัดสินด่าน 1 ไม่เปิด HOLDOUT ไม่ส่งคำสั่ง
 ทุนก้อนเดียวเป็นค่าประมาณ: เลือกจากรายการไม้ของแต่ละ symbol ถ้าถือเต็มจำนวนแล้วจะข้ามไม้นั้น
 สัญญาณพร้อมกันเลือกตามลำดับ --symbols
@@ -66,18 +66,24 @@ def pool(trades: list, specs: dict[str, SymbolSpec], equity: float, max_open: in
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbols", nargs="+", required=True)
-    syms = ap.parse_args().symbols
+    ap.add_argument("--style", choices=["noise", "lasthalf", "intraday"], default="noise")
+    a = ap.parse_args()
+    syms = a.symbols
+    no_kill = RiskLimits(max_drawdown_pct=100.0)
     specs = {s: load_spec(s)[0] for s in syms}
     for mult in (1.0, 1.5):
-        trades, curves = [], []
+        split_trades, trades, curves = [], [], []
         for s in syms:  # ทุนมากพอให้ทุกสัญญาณเปิดได้ แล้วค่อยจัดขนาดใหม่
-            tr, cv = run_style("noise", s, False, 100000.0 / len(syms), mult, [])
-            for t in tr:
+            tr, cv = run_style(a.style, s, False, 100000.0 / len(syms), mult, [])
+            # รายการไม้ครบทุกสัญญาณ: kill switch จะคิดที่พอร์ตรวมใน pool()
+            tr_all, _ = run_style(a.style, s, False, 100000.0 / len(syms), mult, [], limits=no_kill)
+            for t in tr + tr_all:
                 t.symbol = s
-            trades += tr
+            split_trades += tr
+            trades += tr_all
             curves.append(cv.resample("1D").last().ffill())
         curve = pd.concat(curves, axis=1).ffill().bfill().sum(axis=1)
-        base = backtest.summary(trades, curve)
+        base = backtest.summary(split_trades, curve)
         print(f"\n=== spread x{mult} ===")
         print(f"แบ่ง 3 ก้อน (อ้างอิง, ทุน 100,000): ไม้ {base['trades']} · net {base['net']} · "
               f"DD {base['max_dd_pct']} · Sharpe {sharpe(curve):.2f}")
