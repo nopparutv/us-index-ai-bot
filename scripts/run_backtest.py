@@ -1,4 +1,4 @@
-"""รัน backtest (swing, intraday, breakout, meanrev) บนข้อมูลใน data/ แล้วพิมพ์ตารางเทียบกับเกณฑ์ด่าน 1
+"""รัน backtest (swing, intraday, breakout, meanrev, noise, lasthalf) บนข้อมูลใน data/ แล้วพิมพ์ตารางเทียบกับเกณฑ์ด่าน 1
 ค่าเริ่มต้นใช้เฉพาะช่วง DEV (70% แรกของข้อมูล) ช่วง HOLDOUT (30% หลัง) เปิดดูครั้งเดียวด้วย --holdout
     python -m scripts.run_backtest --symbols US500 US30 USTEC --equity 1000"""
 import argparse
@@ -9,7 +9,7 @@ import pandas as pd
 from bot import backtest
 from bot.data import load_bars, load_spec, trim_sparse
 from bot.risk import RiskLimits, RiskManager
-from bot.strategies import daily, intraday, swing
+from bot.strategies import daily, intraday, session, swing
 
 GATE = {"sharpe": 1.0, "max_dd_pct": 15.0, "min_trades": 100}
 
@@ -50,6 +50,15 @@ def run_style(style: str, sym: str, holdout: bool, equity: float, spread_mult: f
         d1, exit_mask = d1[window], exit_mask[window]
         sigs = [s for s in sigs if s.time in d1.index]
         return backtest.run(d1, sigs, spec, rm, equity, spread, exit_mask, **costs)
+    if style in ("noise", "lasthalf"):
+        m15 = load_bars(sym, "M15")
+        cut = m15.index[int(len(m15) * 0.7)]  # เส้นแบ่ง HOLDOUT เดียวกับ intraday
+        m15 = trim_sparse(m15)
+        sigs, exits = getattr(session, style)(sym, m15)  # ใช้เฉพาะข้อมูลอดีต จึงคำนวณทั้งชุดได้
+        window = m15.index >= cut if holdout else m15.index < cut
+        m15, exits = m15[window], exits[window]
+        sigs = [s for s in sigs if s.time in m15.index]
+        return backtest.run(m15, sigs, spec, rm, equity, spread, exits, **costs)
     m15, h1 = load_bars(sym, "M15"), load_bars(sym, "H1")
     cut = m15.index[int(len(m15) * 0.7)]
     m15, h1 = split(trim_sparse(m15), cut, holdout), trim_sparse(h1)
@@ -62,7 +71,7 @@ def main() -> None:
     ap.add_argument("--symbols", nargs="+", required=True)
     ap.add_argument("--equity", type=float, default=1000.0)
     ap.add_argument("--styles", nargs="+", default=["swing", "intraday"],
-                    choices=["swing", "intraday", "breakout", "meanrev"])
+                    choices=["swing", "intraday", "breakout", "meanrev", "noise", "lasthalf"])
     ap.add_argument("--holdout", action="store_true", help="ดูช่วง HOLDOUT (ทำครั้งเดียวหลังล็อกกฎแล้ว)")
     a = ap.parse_args()
     rows = []

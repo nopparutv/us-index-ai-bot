@@ -95,3 +95,35 @@ def test_daily_rules_do_not_look_ahead():
         part, part_exit = rule("X", d1.iloc[:400])
         assert part and [s.time for s in part] == [s.time for s in full if s.time <= idx[399]]
         assert part_exit.equals(full_exit.iloc[:400])
+
+
+def _m15(days=60, seed=3):
+    import numpy as np
+    idx = pd.date_range("2024-01-02", periods=days * 96, freq="15min", tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+    c = 5000 + np.cumsum(np.random.default_rng(seed).normal(0, 4, len(idx)))
+    return pd.DataFrame({"open": c, "high": c + 3, "low": c - 3, "close": c, "tick_volume": 100}, index=idx)
+
+
+def test_session_rules_do_not_look_ahead_and_stay_intraday():
+    from bot.strategies import session
+    m15 = _m15()
+    cut = int(len(m15) * 0.6)
+    for rule in (session.noise, session.lasthalf):
+        full, full_exit = rule("X", m15)
+        part, part_exit = rule("X", m15.iloc[:cut])
+        assert part and [(s.time, s.side, s.stop_distance) for s in part] == [
+            (s.time, s.side, s.stop_distance) for s in full if s.time <= m15.index[cut - 1]]
+        assert part_exit.equals(full_exit.iloc[:cut])
+        assert all(s.stop_distance > 0 for s in full)
+        trades, _ = backtest.run(m15, full, SPEC, RiskManager(RiskLimits()), 100000, 0.4, full_exit)
+        ny = "America/New_York"
+        assert trades and all(t.entry_time.tz_convert(ny).date() == t.exit_time.tz_convert(ny).date() for t in trades)
+
+
+def test_side_specific_exit_mask():
+    b = _b([(100, 101, 99, 100)] * 4)
+    mask = pd.DataFrame({"buy": [False, False, False, False], "sell": [False, True, False, False]}, index=b.index)
+    sig = Signal(b.index[0], "X", "buy", 5.0, "t")
+    trades, _ = backtest.run(b, [sig], SPEC, RiskManager(RiskLimits()), 1000, 0.0, mask)
+    assert not trades

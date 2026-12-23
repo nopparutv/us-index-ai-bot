@@ -4,7 +4,8 @@
 - ถ้าราคาเปิดกระโดดข้าม stop จะ fill ที่ราคาเปิด (แย่กว่า stop)
 - คิด swap ต่อคืนที่ถือข้ามวัน (นับตามวันปฏิทิน จึงรวมสุดสัปดาห์)
 - equity curve คิดกำไรขาดทุนที่ยังไม่ปิดด้วย (mark-to-market)
-- ถือได้ทีละ 1 สถานะต่อ symbol"""
+- ถือได้ทีละ 1 สถานะต่อ symbol
+- exit_mask เป็น Series หรือ DataFrame คอลัมน์ buy/sell (เงื่อนไขออกแยกตามฝั่ง)"""
 from dataclasses import dataclass
 
 import pandas as pd
@@ -75,7 +76,8 @@ def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskM
                 px, why = (min(pos.stop, row["open"]) if sgn > 0 else max(pos.stop, row["open"])), "stop"
             elif hit_tp:
                 px, why = pos.tp, "tp"
-            elif exit_mask is not None and bool(exit_mask.iloc[i]) and i + 1 < len(idx):
+            elif exit_mask is not None and i + 1 < len(idx) and bool(
+                    exit_mask[pos.side].iloc[i] if isinstance(exit_mask, pd.DataFrame) else exit_mask.iloc[i]):
                 px, why = bars["open"].iloc[i + 1], "rule"
             if px is not None:
                 exit_px = px - sgn * spread / 2
