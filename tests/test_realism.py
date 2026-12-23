@@ -45,3 +45,19 @@ def test_intraday_exit_fills_at_1545_new_york():
     idx = pd.date_range("2024-01-02 15:15", periods=3, freq="15min", tz="America/New_York").tz_convert("UTC")
     m = intraday.exit_mask(pd.DataFrame(index=idx))
     assert list(m) == [False, True, True]
+
+
+def test_intraday_signals_reproducible_from_closed_bars_only():
+    import numpy as np
+    rng = np.random.default_rng(5)
+    idx = pd.date_range("2024-01-02", periods=96 * 20, freq="15min", tz="UTC")
+    c = 5000 + np.cumsum(rng.normal(0, 4, len(idx)))
+    o = np.r_[c[0], c[:-1]]
+    m15 = pd.DataFrame({"open": o, "high": np.maximum(o, c) + 2, "low": np.minimum(o, c) - 2, "close": c}, index=idx)
+    h1 = m15.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+    sigs = intraday.generate("X", m15, h1)
+    assert sigs
+    for s in sigs:
+        now = s.time + pd.Timedelta(minutes=15)
+        again = intraday.generate("X", m15[m15.index <= s.time], h1[h1.index + pd.Timedelta(hours=1) <= now])
+        assert any(x.time == s.time and x.side == s.side for x in again)

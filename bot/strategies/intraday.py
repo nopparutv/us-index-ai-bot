@@ -12,7 +12,8 @@ NY = "America/New_York"
 
 
 def generate(symbol: str, m15: pd.DataFrame, h1: pd.DataFrame, rr: float = 2.0) -> list[Signal]:
-    trend = (h1["close"] > ema(h1["close"], 50)).shift(1)  # ใช้แท่ง H1 ที่ปิดแล้ว
+    trend = h1["close"] > ema(h1["close"], 50)
+    trend.index = h1.index + pd.Timedelta(hours=1)  # ติดป้ายด้วยเวลาปิด เพื่อใช้เฉพาะแท่งที่ปิดแล้ว
     local = m15.tz_convert(NY)
     out = []
     for day, g in local.groupby(local.index.date):
@@ -25,7 +26,7 @@ def generate(symbol: str, m15: pd.DataFrame, h1: pd.DataFrame, rr: float = 2.0) 
         if width <= 0:
             continue
         for t, row in session.iloc[2:].iterrows():
-            up = trend.asof(t.tz_convert("UTC"))
+            up = trend.asof(t.tz_convert("UTC") + pd.Timedelta(minutes=15))  # ณ เวลาที่แท่ง M15 ปิด
             if pd.isna(up):
                 break
             if up and row["close"] > hi:
