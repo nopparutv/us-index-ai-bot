@@ -57,6 +57,27 @@ def export(server_time: str) -> None:
     print(table.to_string(index=False))
 
 
+def close_same_day(bars: pd.DataFrame, signals: list, exits: pd.DataFrame):
+    """ช่วงก่อนมีเทรด 24 ชม. (และวันปิดเร็ว) ไม่มีแท่งหลังตลาดปิด ออกที่ราคาปิดแท่งสุดท้ายของวันแทนราคาเปิดวันถัดไป
+    โดยแทรกแท่งราคาคงที่ต่อท้าย ซึ่ง backtest ใช้เป็นราคา fill"""
+    local = bars.index.tz_convert(session.NY)
+    mins = pd.Series(local.hour * 60 + local.minute, index=bars.index)
+    inside = mins[(mins >= session.OPEN) & (mins < session.CLOSE)]
+    last = pd.DatetimeIndex(inside.index.to_series().groupby(inside.index.tz_convert(session.NY).date).max())
+    pos = bars.index.get_indexer(last)
+    days = pd.Series(local.date, index=bars.index)
+    lonely = last[[p + 1 >= len(bars) or days.iloc[p + 1] != days.iloc[p] for p in pos]]
+    flat = bars.loc[lonely].copy()
+    for col in ("open", "high", "low"):
+        flat[col] = flat["close"]
+    flat.index = lonely + pd.Timedelta(minutes=15)
+    flat_exits = pd.DataFrame({"buy": True, "sell": True}, index=flat.index)
+    exits = exits.copy()
+    exits.loc[lonely] = True
+    signals = [s for s in signals if s.time not in set(lonely)]
+    return pd.concat([bars, flat]).sort_index(), signals, pd.concat([exits, flat_exits]).sort_index()
+
+
 def symbol_trades(sym: str, mult: float):
     """ไม้ทั้งหมดของ symbol บนช่วง DEV (ทุนสมมติใหญ่ ไม่มี kill switch แล้วค่อยจัดขนาดใน pool)"""
     spec, extra = load_spec(sym, ROOT)
@@ -67,9 +88,11 @@ def symbol_trades(sym: str, mult: float):
     bars = trim_sparse(bars)
     spread = float(bars["spread"].median()) * extra["point"] + COMMISSION_ROUND_TRIP
     signals, exits = session.noise(sym, bars)
+    price = float(bars["close"].median())
+    bars, signals, exits = close_same_day(bars, signals, exits)
     limits = RiskLimits(max_drawdown_pct=100.0, max_daily_loss_pct=100.0, max_weekly_loss_pct=100.0)
     trades, _ = backtest.run(bars, signals, spec, RiskManager(limits), 1e7, spread * mult, exits)
-    return spec, trades, spread / float(bars["close"].median()), bars.index[0]
+    return spec, trades, spread / price, bars.index[0]
 
 
 def run() -> None:
@@ -83,6 +106,11 @@ def run() -> None:
         years = (HOLDOUT_START - start).days / 365.25
         print(f"\n=== spread x{mult}: ใช้ {len(order)} จาก {len(universe())} ตัว · {start.date()} ถึง {HOLDOUT_START.date()} "
               f"({years:.2f} ปี) ===")
+        net_bps = pd.Series([(t.pnl / (t.lots * specs[t.symbol].contract_size)) / t.entry * 1e4 for t in trades])
+        cost_bps = pd.Series([found[t.symbol][2] * mult * 1e4 for t in trades])
+        overnight = sum(t.entry_time.date() != t.exit_time.date() for t in trades)
+        print(f"ทุกสัญญาณ {len(trades)} ไม้: เฉลี่ยสุทธิ {net_bps.mean():.1f} bps · ก่อนต้นทุน "
+              f"{(net_bps + cost_bps).mean():.1f} bps · ต้นทุน {cost_bps.mean():.1f} bps · ข้ามคืน {overnight} ไม้")
         for equity in (100000.0, 370.0):
             r = pool(trades, specs, equity, 3)
             by = r.pop("by_symbol")

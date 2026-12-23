@@ -189,3 +189,17 @@ def test_stock_runner_ignores_holdout_bars(tmp_path, monkeypatch, capsys):
     assert trades and all(t.exit_time < stocks.HOLDOUT_START for t in trades)
     stocks.run()
     assert "ใช้ 2 จาก 3 ตัว" in capsys.readouterr().out
+
+
+def test_stock_trades_close_the_same_day_without_after_hours_bars():
+    from bot.strategies import session
+    from scripts import stocks
+    m15 = _m15(120)
+    local = m15.index.tz_convert("America/New_York")
+    mins = local.hour * 60 + local.minute
+    rth = m15[(mins >= 570) & (mins < 960)]
+    signals, exits = session.noise("X", rth)
+    bars, signals, exits = stocks.close_same_day(rth, signals, exits)
+    trades, _ = backtest.run(bars, signals, SPEC, RiskManager(RiskLimits()), 1e6, 0.0, exits)
+    ny = "America/New_York"
+    assert trades and all(t.entry_time.tz_convert(ny).date() == t.exit_time.tz_convert(ny).date() for t in trades)
