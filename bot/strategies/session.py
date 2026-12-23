@@ -43,7 +43,8 @@ def noise(symbol: str, m15: pd.DataFrame, lookback: int = 14) -> tuple[list[Sign
     move = (s["close"] / day_open - 1).abs()
     table = pd.DataFrame({"day": s["day"], "end": s["end"], "move": move}).pivot_table(
         index="day", columns="end", values="move")
-    sigma_t = table.rolling(lookback, min_periods=lookback).mean().shift()
+    # นับ 14 วันก่อนหน้าที่มีแท่งเวลานั้นจริง (วันตลาดปิดเร็วไม่มีแท่งบ่าย)
+    sigma_t = table.apply(lambda c: c.dropna().rolling(lookback).mean().shift().reindex(c.index))
     sigma = pd.Series([sigma_t.at[d, e] if e in sigma_t.columns and d in sigma_t.index else float("nan")
                        for d, e in zip(s["day"], s["end"])], index=s.index)
     ub = pd.concat([day_open, prev_close], axis=1).max(axis=1, skipna=False) * (1 + sigma)

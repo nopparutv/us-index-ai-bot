@@ -127,3 +127,15 @@ def test_side_specific_exit_mask():
     sig = Signal(b.index[0], "X", "buy", 5.0, "t")
     trades, _ = backtest.run(b, [sig], SPEC, RiskManager(RiskLimits()), 1000, 0.0, mask)
     assert not trades
+
+
+def test_noise_bounds_survive_an_early_close_day():
+    from bot.strategies import session
+    m15 = _m15()
+    local = m15.index.tz_convert("America/New_York")
+    day = sorted(set(local.date))[25]
+    cut = m15[~((local.date == day) & (local.hour >= 13))]
+    after = lambda bars: [s.time for s in session.noise("X", bars)[0]
+                          if s.time.date() > day and s.time.tz_convert("America/New_York").hour >= 14]
+    assert after(m15) and after(cut)
+    assert after(cut)[0] == after(m15)[0]
