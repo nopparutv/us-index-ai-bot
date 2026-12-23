@@ -5,7 +5,7 @@ import argparse
 from bot.data import save_bars, save_spec
 from bot.mt5_broker import MT5Broker
 
-TFS = {"D1": 5000, "H4": 20000, "H1": 50000, "M15": 99990}
+TFS = {"D1": 5000, "H4": 20000, "H1": 50000, "M30": 99990, "M15": 99990}
 
 
 def main() -> None:
@@ -13,6 +13,7 @@ def main() -> None:
     ap.add_argument("--symbols", nargs="+", required=True)
     ap.add_argument("--server-time", choices=["utc", "ny7"], required=True,
                     help="เวลาเซิร์ฟเวอร์ใน Market Watch: utc = ตรงกับ UTC, ny7 = เวลา New York + 7 ชม. (GMT+2/+3)")
+    ap.add_argument("--tfs", nargs="+", choices=list(TFS), default=["D1", "H4", "H1", "M15"])
     a = ap.parse_args()
     br = MT5Broker(a.server_time, demo_only=True)
     for sym in a.symbols:
@@ -31,7 +32,7 @@ def main() -> None:
         else:
             print(f"{sym}: swap_mode={info.swap_mode} แปลงอัตโนมัติไม่ได้ ให้ใส่ swap_long_price/swap_short_price ใน spec.json เอง")
         save_spec(spec, sym, extra)
-        for tf, n in TFS.items():
+        for tf, n in ((t, TFS[t]) for t in a.tfs):
             try:
                 df = br.bars(sym, tf, n)
             except RuntimeError as e:

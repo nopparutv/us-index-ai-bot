@@ -9,36 +9,41 @@ NY = "America/New_York"
 OPEN, CLOSE = 9 * 60 + 30, 16 * 60
 
 
-def _session(m15: pd.DataFrame) -> pd.DataFrame:
-    """เฉพาะแท่งในเวลาทำการ พร้อมวัน (day) และนาทีตอนปิดแท่ง (end) ตามเวลา New York"""
-    local = m15.index.tz_convert(NY)
+def _bar_minutes(bars: pd.DataFrame) -> int:
+    return int(bars.index.to_series().diff().mode()[0].total_seconds() // 60)
+
+
+def _session(bars: pd.DataFrame, tz: str = NY, open_: int = OPEN, close: int = CLOSE) -> pd.DataFrame:
+    """เฉพาะแท่งในเวลาทำการ พร้อมวัน (day) นาทีตอนเปิด (start) และปิดแท่ง (end) ตามเวลาของตลาด"""
+    local = bars.index.tz_convert(tz)
     mins = local.hour * 60 + local.minute
-    s = m15.assign(day=local.date, end=mins + 15)
-    return s[(mins >= OPEN) & (mins < CLOSE) & (local.dayofweek < 5)]
+    s = bars.assign(day=local.date, start=mins, end=mins + _bar_minutes(bars))
+    return s[(mins >= open_) & (mins < close) & (local.dayofweek < 5)]
 
 
-def _day_levels(s: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
-    """ราคาเปิด 09:30 ของแต่ละวัน และราคาปิด 16:00 ของวันก่อนหน้า"""
-    opens = s[s["end"] == OPEN + 15].groupby("day")["open"].first()
-    closes = s[s["end"] == CLOSE].groupby("day")["close"].last()
+def _day_levels(s: pd.DataFrame, open_: int = OPEN, close: int = CLOSE) -> tuple[pd.Series, pd.Series]:
+    """ราคาเปิดตลาดของแต่ละวัน และราคาปิดตลาดของวันก่อนหน้า"""
+    opens = s[s["start"] == open_].groupby("day")["open"].first()
+    closes = s[s["end"] == close].groupby("day")["close"].last()
     days = pd.Index(sorted(s["day"].unique()))
     return opens.reindex(days), closes.reindex(days).ffill().shift()
 
 
-def _outside(m15: pd.DataFrame) -> pd.Series:
-    """True เมื่อแท่งปิดตั้งแต่ 16:00 เป็นต้นไป หรืออยู่นอกเวลาทำการ (fill ที่ราคาเปิดแท่งถัดไป)"""
-    local = m15.index.tz_convert(NY)
+def _outside(bars: pd.DataFrame, tz: str = NY, open_: int = OPEN, close: int = CLOSE) -> pd.Series:
+    """True เมื่อแท่งปิดตั้งแต่เวลาปิดตลาด หรืออยู่นอกเวลาทำการ (fill ที่ราคาเปิดแท่งถัดไป)"""
+    local = bars.index.tz_convert(tz)
     mins = local.hour * 60 + local.minute
-    return pd.Series((mins < OPEN) | (mins + 15 >= CLOSE), index=m15.index)
+    return pd.Series((mins < open_) | (mins + _bar_minutes(bars) >= close), index=bars.index)
 
 
-def noise(symbol: str, m15: pd.DataFrame, lookback: int = 14) -> tuple[list[Signal], pd.DataFrame]:
+def noise(symbol: str, m15: pd.DataFrame, lookback: int = 14, tz: str = NY, open_: int = OPEN,
+          close: int = CLOSE) -> tuple[list[Signal], pd.DataFrame]:
     """Noise-area momentum (Zarattini, Aziz, Barbon 2024)
     sigma = ค่าเฉลี่ย |close/open วัน - 1| ณ เวลาเดียวกันของ 14 วันก่อนหน้า
     เข้าเมื่อปิดนอกกรอบ ออกเมื่อปิดกลับเข้าใน max(กรอบบน, VWAP) / min(กรอบล่าง, VWAP)
     ตรวจเฉพาะนาที :00 และ :30, stop แข็งที่กรอบฝั่งตรงข้ามตอนเข้า"""
-    s = _session(m15)
-    opens, prev = _day_levels(s)
+    s = _session(m15, tz, open_, close)
+    opens, prev = _day_levels(s, open_, close)
     day_open, prev_close = s["day"].map(opens), s["day"].map(prev)
     move = (s["close"] / day_open - 1).abs()
     table = pd.DataFrame({"day": s["day"], "end": s["end"], "move": move}).pivot_table(
@@ -53,7 +58,7 @@ def noise(symbol: str, m15: pd.DataFrame, lookback: int = 14) -> tuple[list[Sign
     typical = (s["high"] + s["low"] + s["close"]) / 3
     vwap = (typical * vol).groupby(s["day"]).cumsum() / vol.groupby(s["day"]).cumsum()
 
-    check = s["end"].isin(range(10 * 60, CLOSE, 30)) & ub.notna()
+    check = s["end"].isin(range(open_ + 30, close, 30)) & ub.notna()
     long_in = check & (s["close"] > ub)
     short_in = check & (s["close"] < lb)
     signals = []
@@ -62,7 +67,7 @@ def noise(symbol: str, m15: pd.DataFrame, lookback: int = 14) -> tuple[list[Sign
         dist = s["close"][t] - lb[t] if side == "buy" else ub[t] - s["close"][t]
         signals.append(Signal(t, symbol, side, float(dist), "noise_break"))
 
-    out = _outside(m15)
+    out = _outside(m15, tz, open_, close)
     exits = pd.DataFrame({"buy": out, "sell": out})
     stop_long = pd.concat([ub, vwap], axis=1).max(axis=1)
     stop_short = pd.concat([lb, vwap], axis=1).min(axis=1)

@@ -160,3 +160,15 @@ def test_pooled_capital_skips_overlapping_signals():
     one = portfolio.pool(trades, specs, 1000, 1)
     assert (one["trades"], one["skipped"], one["net"]) == (2, 1, 4.0)  # 2 lot ต่อไม้ ตามเพดาน 1% เสี่ยง stop 5
     assert portfolio.pool(trades, specs, 1000, 3)["trades"] == 3
+
+
+def test_noise_works_on_m30_and_other_sessions():
+    from bot.strategies import session
+    m15 = _m15()
+    m30 = m15.resample("30min").agg({"open": "first", "high": "max", "low": "min", "close": "last",
+                                     "tick_volume": "sum"}).dropna()
+    signals, _ = session.noise("X", m30)
+    assert signals and all((s.time + pd.Timedelta(minutes=30)).minute in (0, 30) for s in signals)
+    dax, exits = session.noise("X", m15, tz="Europe/Berlin", open_=9 * 60, close=17 * 60 + 30)
+    local = [(s.time + pd.Timedelta(minutes=15)).tz_convert("Europe/Berlin") for s in dax]
+    assert local and all(9 * 60 + 30 <= t.hour * 60 + t.minute < 17 * 60 + 30 for t in local)
