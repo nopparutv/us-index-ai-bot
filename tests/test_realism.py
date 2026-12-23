@@ -61,3 +61,15 @@ def test_intraday_signals_reproducible_from_closed_bars_only():
         now = s.time + pd.Timedelta(minutes=15)
         again = intraday.generate("X", m15[m15.index <= s.time], h1[h1.index + pd.Timedelta(hours=1) <= now])
         assert any(x.time == s.time and x.side == s.side for x in again)
+
+
+def test_percent_swap_and_sparse_history():
+    from bot.data import trim_sparse
+    b = _b([(100, 101, 99, 100), (100, 101, 99, 100), (90, 91, 89, 90)])
+    sig = Signal(b.index[0], "X", "buy", 5.0, "t")
+    t = backtest.run(b, [sig], SPEC, RiskManager(RiskLimits()), 1000, 0.0, swap_long_pct=36.0)[0][0]
+    assert abs(t.pnl - (90 - 100 - 100 * 36 / 36000) * t.lots) < 1e-9
+    idx = pd.DatetimeIndex(["2015-01-05", "2015-06-05"], tz="UTC").append(
+        pd.date_range("2016-01-01", "2016-12-31", freq="1D", tz="UTC"))
+    out = trim_sparse(pd.DataFrame({"close": 1.0}, index=idx))
+    assert out.index[0] == pd.Timestamp("2016-01-01", tz="UTC")

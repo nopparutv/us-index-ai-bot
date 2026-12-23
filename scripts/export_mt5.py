@@ -5,7 +5,7 @@ import argparse
 from bot.data import save_bars, save_spec
 from bot.mt5_broker import MT5Broker
 
-TFS = {"D1": 5000, "H4": 20000, "H1": 50000, "M15": 100000}
+TFS = {"D1": 5000, "H4": 20000, "H1": 50000, "M15": 99990}
 
 
 def main() -> None:
@@ -25,6 +25,9 @@ def main() -> None:
             # MT5: ค่าติดลบ = ถูกหัก; backtest ใช้ค่าบวก = ต้นทุน
             extra["swap_long_price"] = -info.swap_long * info.point
             extra["swap_short_price"] = -info.swap_short * info.point
+        elif info.swap_mode in (5, 6):  # % ต่อปี
+            extra["swap_long_pct"] = -info.swap_long
+            extra["swap_short_pct"] = -info.swap_short
         else:
             print(f"{sym}: swap_mode={info.swap_mode} แปลงอัตโนมัติไม่ได้ ให้ใส่ swap_long_price/swap_short_price ใน spec.json เอง")
         save_spec(spec, sym, extra)

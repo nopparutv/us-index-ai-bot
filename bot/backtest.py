@@ -31,8 +31,10 @@ class Trade:
 def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskManager,
         initial_equity: float, spread: float, exit_mask: pd.Series | None = None,
         swap_long: float = 0.0, swap_short: float = 0.0,
-        skipped: list | None = None) -> tuple[list[Trade], pd.Series]:
-    """swap_long / swap_short = ต้นทุนต่อคืนเป็นหน่วยราคา (บวก = เสียเงิน)"""
+        skipped: list | None = None,
+        swap_long_pct: float = 0.0, swap_short_pct: float = 0.0) -> tuple[list[Trade], pd.Series]:
+    """swap_long / swap_short = ต้นทุนต่อคืนเป็นหน่วยราคา (บวก = เสียเงิน)
+    swap_*_pct = ต้นทุนเป็น % ต่อปีของราคาเข้า (MT5 swap mode 5/6, ปีละ 360 วัน)"""
     sig_at = {s.time: s for s in signals}
     equity, peak = initial_equity, initial_equity
     day_start = week_start = initial_equity
@@ -80,7 +82,9 @@ def run(bars: pd.DataFrame, signals: list[Signal], spec: SymbolSpec, risk: RiskM
                 pos.exit_time, pos.exit, pos.reason = t, exit_px, why
                 exit_t = idx[i + 1] if why == "rule" else t
                 nights = (pd.Timestamp(exit_t).date() - pd.Timestamp(pos.entry_time).date()).days
-                swap = nights * (swap_long if sgn > 0 else swap_short)
+                per_night = (swap_long + pos.entry * swap_long_pct / 36000) if sgn > 0 else (
+                    swap_short + pos.entry * swap_short_pct / 36000)
+                swap = nights * per_night
                 pos.pnl = (sgn * (exit_px - pos.entry) - swap) * pos.lots * spec.contract_size
                 equity += pos.pnl
                 trades.append(pos)

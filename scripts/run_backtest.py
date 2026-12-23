@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from bot import backtest
-from bot.data import load_bars, load_spec
+from bot.data import load_bars, load_spec, trim_sparse
 from bot.risk import RiskLimits, RiskManager
 from bot.strategies import intraday, swing
 
@@ -28,16 +28,20 @@ def run_style(style: str, sym: str, holdout: bool, equity: float, spread_mult: f
     spread = extra.get("spread_points_now", 0) * extra.get("point", 0) * spread_mult
     rm = RiskManager(RiskLimits())
     costs = {"swap_long": extra.get("swap_long_price", 0.0), "swap_short": extra.get("swap_short_price", 0.0),
+             "swap_long_pct": extra.get("swap_long_pct", 0.0), "swap_short_pct": extra.get("swap_short_pct", 0.0),
              "skipped": skipped}
+    if "swap_long_pct" not in extra and extra.get("swap_mode") in (5, 6):
+        # spec ที่ export ก่อนรองรับ swap แบบ % ต่อปี
+        costs["swap_long_pct"], costs["swap_short_pct"] = -extra["swap_long_raw"], -extra["swap_short_raw"]
     if style == "swing":
         h4, d1 = load_bars(sym, "H4"), load_bars(sym, "D1")
         cut = h4.index[int(len(h4) * 0.7)]
-        h4, d1 = split(h4, cut, holdout), d1  # d1 ใช้แค่ค่าที่ปิดก่อนแท่ง H4 จึงไม่รั่ว
+        h4, d1 = split(trim_sparse(h4), cut, holdout), trim_sparse(d1)  # d1 ใช้แค่ค่าที่ปิดก่อนแท่ง H4 จึงไม่รั่ว
         sigs = swing.generate(sym, h4, d1)
         return backtest.run(h4, sigs, spec, rm, equity, spread, swing.exit_mask(h4, d1), **costs)
     m15, h1 = load_bars(sym, "M15"), load_bars(sym, "H1")
     cut = m15.index[int(len(m15) * 0.7)]
-    m15 = split(m15, cut, holdout)
+    m15, h1 = split(trim_sparse(m15), cut, holdout), trim_sparse(h1)
     sigs = intraday.generate(sym, m15, h1)
     return backtest.run(m15, sigs, spec, rm, equity, spread, intraday.exit_mask(m15), **costs)
 
