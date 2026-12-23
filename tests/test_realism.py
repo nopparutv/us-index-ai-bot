@@ -73,3 +73,11 @@ def test_percent_swap_and_sparse_history():
         pd.date_range("2016-01-01", "2016-12-31", freq="1D", tz="UTC"))
     out = trim_sparse(pd.DataFrame({"close": 1.0}, index=idx))
     assert out.index[0] == pd.Timestamp("2016-01-01", tz="UTC")
+
+
+def test_trim_sparse_when_most_history_is_sparse():
+    from bot.data import trim_sparse
+    idx = pd.date_range("2000-01-01", "2015-12-31", freq="1D", tz="UTC").append(
+        pd.date_range("2016-01-01", "2018-12-31", freq="4h", tz="UTC"))
+    out = trim_sparse(pd.DataFrame({"close": 1.0}, index=idx))
+    assert out.index[0] == pd.Timestamp("2016-01-01", tz="UTC")

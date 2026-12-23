@@ -38,10 +38,11 @@ def load_spec(symbol: str, root: Path = DATA) -> tuple[SymbolSpec, dict]:
 
 
 def trim_sparse(df: pd.DataFrame, min_ratio: float = 0.5) -> pd.DataFrame:
-    """ตัดประวัติช่วงต้นที่ข้อมูลขาด: เริ่มหลังเดือนสุดท้ายที่จำนวนแท่งต่ำกว่า min_ratio ของค่ากลาง
+    """ตัดประวัติช่วงต้นที่ข้อมูลขาด: เริ่มหลังเดือนสุดท้ายที่จำนวนแท่งต่ำกว่า min_ratio ของค่ากลาง 24 เดือนล่าสุด
     (ไม่นับเดือนปัจจุบันที่ยังไม่ครบ)"""
     month = df.index.tz_localize(None).to_period("M")
     counts = pd.Series(1, index=month).groupby(level=0).size()
     counts = counts.reindex(pd.period_range(month.min(), month.max(), freq="M"), fill_value=0)
-    sparse = counts.iloc[:-1][counts.iloc[:-1] < counts.median() * min_ratio]
+    full = counts.iloc[:-1]
+    sparse = full[full < full.iloc[-24:].median() * min_ratio]  # เทียบกับ 24 เดือนล่าสุด
     return df if sparse.empty else df[month > sparse.index[-1]]
