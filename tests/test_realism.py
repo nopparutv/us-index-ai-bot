@@ -270,3 +270,15 @@ def test_minute_filter_keeps_only_agreeing_signals():
     kept = minute_test.filter_signals(sigs, bars)
     assert kept and {s.side for s in kept} == {"buy"}
     assert len(kept) < 100 and all(s in sigs for s in kept)
+
+
+def test_minute_patch_edges_only_fills_missing_open_and_close():
+    from scripts import minute_test
+    idx = pd.date_range("2026-12-21 09:31", "2026-12-21 15:58", freq="1min", tz="America/New_York").tz_convert("UTC")
+    bars = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "tick_volume": 3, "spread": 1}, index=idx)
+    out = minute_test.patch_edges(bars, 570, 960)
+    local = out.index.tz_convert("America/New_York")
+    assert len(out) == len(bars) + 2
+    assert (local[0].hour, local[0].minute, out["close"].iloc[0]) == (9, 30, 100.0)
+    assert (local[-1].hour, local[-1].minute, out["open"].iloc[-1]) == (15, 59, 100.5)
+    assert len(minute_test.patch_edges(out, 570, 960)) == len(out)

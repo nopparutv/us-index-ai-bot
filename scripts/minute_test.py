@@ -2,6 +2,7 @@
 คำนวณหลังจบรอบจากแท่ง M1 ของ MT5 จึงไม่ต้องเปิดเครื่องระหว่างรอบ
     python -m scripts.minute_test --date 2026-12-24 --server-time ny7"""
 import argparse
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -23,6 +24,10 @@ BARS = 40000  # M1 ราว 27 วัน พอสำหรับ sigma 14 ว�
 FILTER_DATES = ["2026-12-23", "2026-12-24", "2026-12-28"]
 EMA_FAST, EMA_SLOW, RSI_N, RSI_HIGH, RSI_LOW = 9, 21, 14, 70, 30
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
+# รอบตลาดเปิด: สินค้าที่ไม่มีแท่งนาทีเปิด/ปิดพอดี ใช้แท่งแรก/ล่าสุดภายใน 5 นาทีแทน (รอบกลางคืนคำนวณแบบเดิม)
+EDGE_PATCH_DATES = ["2026-12-24", "2026-12-28"]
+EDGE_MINUTES = 5
+RETRIES, RETRY_WAIT = 2, 30  # MT5 อาจยังโหลดแท่ง M1 ไม่ครบในครั้งแรก
 
 
 def universe() -> dict[str, str]:
@@ -48,6 +53,25 @@ def patch_early_closes(bars: pd.DataFrame) -> pd.DataFrame:
     return bars
 
 
+def patch_edges(bars: pd.DataFrame, open_: int, close: int) -> pd.DataFrame:
+    """เติมแท่งราคาคงที่ที่นาทีเปิดและนาทีสุดท้ายของรอบในวันที่ไม่มี ใช้คำนวณกรอบเท่านั้น ไม่ใช้ fill ไม้"""
+    local = bars.index.tz_convert(session.NY)
+    mins = local.hour * 60 + local.minute
+    added = []
+    for first, target, price in ((True, open_, "open"), (False, close - 1, "close")):
+        near = (mins >= open_) & (mins < open_ + EDGE_MINUTES) if first else (mins >= close - EDGE_MINUTES) & (mins < close)
+        for day, group in bars[near].groupby(local[near].date):
+            at = (pd.Timestamp(day, tz=session.NY) + pd.Timedelta(minutes=target)).tz_convert("UTC")
+            if at in bars.index:
+                continue
+            flat = group.iloc[[0 if first else -1]].copy()
+            flat[["open", "high", "low", "close"]] = flat[price].iloc[0]
+            flat["tick_volume"] = 0
+            flat.index = pd.DatetimeIndex([at])
+            added.append(flat)
+    return pd.concat([bars, *added]).sort_index() if added else bars
+
+
 def filter_signals(signals: list, bars: pd.DataFrame) -> list:
     """EMA + RSI + MACD ที่ราคาปิดแท่ง M1 เดียวกับสัญญาณ (เข้าที่เปิดแท่งถัดไป) กรองเฉพาะขาเข้า"""
     c = bars["close"]
@@ -64,7 +88,10 @@ def day_trades(sym: str, bars: pd.DataFrame, spec: SymbolSpec, point: float, day
                filtered: bool = False):
     """สัญญาณและไม้สมมติเฉพาะในรอบของวันนั้น ข้อมูลก่อนหน้าใช้คำนวณกรอบเท่านั้น"""
     start, end, open_, close = WINDOWS[day]
-    signals, exits = session.noise(sym, patch_early_closes(bars), open_=open_, close=close, step=1)
+    history = patch_early_closes(bars)
+    if day in EDGE_PATCH_DATES:
+        history = patch_edges(history, open_, close)
+    signals, exits = session.noise(sym, history, open_=open_, close=close, step=1)
     local = bars.index.tz_convert(session.NY)
     mins = local.hour * 60 + local.minute
     window = bars[(local.date == pd.Timestamp(day).date()) & (mins >= start) & (mins < end)]
@@ -97,24 +124,46 @@ def main() -> None:
     variants = [False, True] if a.date in FILTER_DATES else [False]
     specs, groups, missing = {}, universe(), []
     trades, rows = {v: [] for v in variants}, {v: [] for v in variants}
-    for sym, group in groups.items():
+    def fetch(sym: str, group: str):
+        """คืน (spec, ผลต่อแบบ, None) หรือ (None, None, เหตุผล)"""
         br.mt5.symbol_select(sym, True)
         try:
             info, spec = br.mt5.symbol_info(sym), br.spec(sym)
             bars = br.bars(sym, "M1", BARS)
             commission = stocks.COMMISSION_ROUND_TRIP if group == "หุ้นสหรัฐฯ" else 0.0
             got = {v: day_trades(sym, bars, spec, info.point, a.date, commission, v) for v in variants}
-        except (RuntimeError, ZeroDivisionError, AttributeError, KeyError):
-            got = None
-        if got is None or got[False] is None:
+        except (RuntimeError, ZeroDivisionError, AttributeError, KeyError) as e:
+            return None, None, f"{type(e).__name__}: {e}"
+        if got[False] is None:
+            return None, None, "ไม่มีแท่ง M1 ในช่วงรอบ"
+        return spec, got, None
+
+    pending, found, reasons = dict(groups), {}, {}
+    for attempt in range(RETRIES + 1):
+        if attempt:
+            time.sleep(RETRY_WAIT)
+        for sym, group in list(pending.items()):
+            spec, got, reason = fetch(sym, group)
+            if reason:
+                reasons[sym] = reason
+                continue
+            found[sym] = (spec, got)
+            del pending[sym]
+        if not pending:
+            break
+    for sym, group in groups.items():
+        if sym not in found:
             missing.append(sym)
             continue
+        spec, got = found[sym]
         specs[sym] = spec
         for v, (n, tr, cost) in got.items():
             trades[v] += [(cost, t) for t in tr]
             rows[v].append({"sym": sym, "group": group, "signals": n, "trades": len(tr)})
     br.mt5.shutdown()
 
+    if missing:
+        print("ไม่มีข้อมูล: " + " · ".join(f"{s} ({reasons[s]})" for s in missing))
     for v in variants:
         report(a, v, specs, groups, trades[v], rows[v], missing)
     print("\nรอบเดียวใช้ตัดสินด่าน 1 ไม่ได้ (ต้องมีอย่างน้อย 100 ไม้และหลายวันเพื่อคิด Sharpe)")
