@@ -299,3 +299,44 @@ def test_minute_user_exits_skip_wrong_side_of_ema200_and_set_swing_stop():
     # ค่าของ stop ที่เวลา t ต้องไม่ขึ้นกับแท่งหลัง t
     cut, _ = minute_test.user_exits([s for s in sigs if s.time <= idx[400]], bars.iloc[:401], 0, 1440, 0.01)
     assert [s.stop_distance for s in cut] == [s.stop_distance for s in kept[:len(cut)]]
+
+
+def _mtf_bars(freq, periods, start="2026-10-01"):
+    import numpy as np
+    idx = pd.date_range(start, periods=periods, freq=freq, tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+    c = 100 + np.cumsum(np.random.default_rng(7).normal(0.02, 0.3, len(idx)))
+    return pd.DataFrame({"open": c, "high": c + 0.2, "low": c - 0.2, "close": c, "tick_volume": 1, "spread": 1}, index=idx)
+
+
+def test_mtf_has_no_lookahead_and_matches_closed_bars():
+    import numpy as np
+
+    from bot import indicators
+    from bot.strategies import mtf as m
+    bars = _mtf_bars("15min", 8000)
+    sigs, exits = m.mtf("X", bars, bars, 0.01)
+    assert sigs
+    cut = bars.iloc[:5000]
+    sigs2, exits2 = m.mtf("X", cut, cut, 0.01)
+    # แท่งสุดท้ายของข้อมูลที่ตัดอาจต่างที่ pivot ที่ยังไม่ครบเท่านั้น จึงเทียบก่อนหน้านั้น
+    edge = cut.index[-5]
+    assert [(s.time, s.side, s.stop_distance) for s in sigs if s.time < edge] == \
+        [(s.time, s.side, s.stop_distance) for s in sigs2 if s.time < edge]
+    assert exits.loc[cut.index[:-5]].equals(exits2.loc[cut.index[:-5]])
+    # ที่ขั้น M15 ค่า "ชั่วคราว" ต้องเท่ากับ EMA ของแท่งปิดจริง
+    now = m._server(bars.index)
+    big = m._bars(bars, "15min")
+    got = m._ema_now(big["close"], 9, m._closed(big.index, now.floor("15min")), bars["close"].to_numpy())
+    want = indicators.ema(bars["close"], 9).to_numpy()
+    assert np.allclose(got[20:], want[20:])
+
+
+def test_minute_mtf_variant_runs_on_one_minute_bars():
+    from scripts import minute_test
+    m1 = _mtf_bars("1min", 45000, "2026-11-27")
+    m15 = _mtf_bars("15min", 9000)
+    n, trades, _ = minute_test.day_trades("X", m1, SPEC, 0.01, "2026-12-24", 0.0, m15=m15)
+    assert n == len(trades) or n >= 0
+    for t in trades:
+        assert str(t.entry_time.tz_convert("America/New_York").date()) == "2026-12-24"

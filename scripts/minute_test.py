@@ -11,6 +11,7 @@ import pandas as pd
 from bot import backtest, indicators
 from bot.risk import RiskLimits, RiskManager, SymbolSpec
 from bot.strategies import session
+from bot.strategies.mtf import mtf
 from scripts import commodities, stocks
 from scripts.portfolio import pool
 
@@ -29,7 +30,9 @@ MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
 EXIT_DATES = ["2026-12-23", "2026-12-24", "2026-12-28"]
 EMA_STOP, PIVOT, SWING_FALLBACK, MIN_STOP_SPREADS = 200, 2, 20, 2
 VARIANTS = {"plain": ("ไม่กรอง", ""), "filtered": ("กรองด้วย EMA+RSI+MACD", "_filtered"),
-            "exits": ("กรอง + ขาออกใหม่ (MACD, swing low, EMA200)", "_exits")}
+            "exits": ("กรอง + ขาออกใหม่ (MACD, swing low, EMA200)", "_exits"),
+            "mtf": ("หลายกรอบเวลา M15/H1/H4/D1", "_mtf")}
+MTF_DATES = ["2026-12-23", "2026-12-24", "2026-12-28"]  # 23 ธ.ค. คำนวณย้อนหลังรู้ผลแบบอื่นแล้ว
 # รอบตลาดเปิด: สินค้าที่ไม่มีแท่งนาทีเปิด/ปิดพอดี ใช้แท่งแรก/ล่าสุดภายใน 5 นาทีแทน (รอบกลางคืนคำนวณแบบเดิม)
 EDGE_PATCH_DATES = ["2026-12-24", "2026-12-28"]
 EDGE_MINUTES = 5
@@ -125,24 +128,28 @@ def user_exits(signals: list, bars: pd.DataFrame, open_: int, close: int, min_di
 
 
 def day_trades(sym: str, bars: pd.DataFrame, spec: SymbolSpec, point: float, day: str, commission: float,
-               filtered: bool = False, new_exits: bool = False):
+               filtered: bool = False, new_exits: bool = False, m15: pd.DataFrame | None = None):
     """สัญญาณและไม้สมมติเฉพาะในรอบของวันนั้น ข้อมูลก่อนหน้าใช้คำนวณกรอบเท่านั้น"""
     start, end, open_, close = WINDOWS[day]
     history = patch_early_closes(bars)
     if day in EDGE_PATCH_DATES:
         history = patch_edges(history, open_, close)
-    signals, exits = session.noise(sym, history, open_=open_, close=close, step=1)
+    if m15 is None:
+        signals, exits = session.noise(sym, history, open_=open_, close=close, step=1)
     local = bars.index.tz_convert(session.NY)
     mins = local.hour * 60 + local.minute
     window = bars[(local.date == pd.Timestamp(day).date()) & (mins >= start) & (mins < end)]
     if window.empty:
         return None
     spread = max(float(window["spread"].median()), 1.0) * point + commission
-    signals = [s for s in signals if s.time in window.index]
+    signals = [] if m15 is not None else [s for s in signals if s.time in window.index]
     if filtered:
         signals = filter_signals(signals, bars)
     if new_exits:
         signals, exits = user_exits(signals, bars, open_, close, MIN_STOP_SPREADS * spread)
+    if m15 is not None:  # กฎ mtf ต้องรู้ spread ก่อนสร้างระยะ stop
+        signals, exits = mtf(sym, bars, m15, MIN_STOP_SPREADS * spread, open_, close)
+        signals = [s for s in signals if s.time in window.index]
     exits = exits.reindex(window.index)
     n = len(signals)
     b, signals, exits = stocks.close_same_day(window, signals, exits, start, end)
@@ -164,6 +171,7 @@ def main() -> None:
     from bot.mt5_broker import MT5Broker
     br = MT5Broker(a.server_time, demo_only=True)
     variants = ["plain"] + (["filtered"] if a.date in FILTER_DATES else []) + (["exits"] if a.date in EXIT_DATES else [])
+    variants += ["mtf"] if a.date in MTF_DATES else []
     specs, groups, missing = {}, universe(), []
     trades, rows = {v: [] for v in variants}, {v: [] for v in variants}
     def fetch(sym: str, group: str):
@@ -173,7 +181,9 @@ def main() -> None:
             info, spec = br.mt5.symbol_info(sym), br.spec(sym)
             bars = br.bars(sym, "M1", BARS)
             commission = stocks.COMMISSION_ROUND_TRIP if group == "หุ้นสหรัฐฯ" else 0.0
-            got = {v: day_trades(sym, bars, spec, info.point, a.date, commission, v != "plain", v == "exits")
+            m15 = br.bars(sym, "M15", BARS) if "mtf" in variants else None
+            got = {v: day_trades(sym, bars, spec, info.point, a.date, commission, v in ("filtered", "exits"),
+                                 v == "exits", m15 if v == "mtf" else None)
                    for v in variants}
         except (RuntimeError, ZeroDivisionError, AttributeError, KeyError) as e:
             return None, None, f"{type(e).__name__}: {e}"
