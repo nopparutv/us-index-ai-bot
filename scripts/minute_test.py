@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from bot import backtest
+from bot import backtest, indicators
 from bot.risk import RiskLimits, RiskManager, SymbolSpec
 from bot.strategies import session
 from scripts import commodities, stocks
@@ -19,6 +19,10 @@ WINDOWS = {"2026-12-23": (20 * 60, 24 * 60, 20 * 60, 24 * 60),  # กลาง�
 EARLY_CLOSE = {"2026-12-24": 13 * 60}
 INDICES, FX = ["US500", "US30", "NAS100"], ["EURUSD", "GBPUSD", "USDJPY"]
 BARS = 40000  # M1 ราว 27 วัน พอสำหรับ sigma 14 วัน
+# ตัวกรองที่ล็อก: ใช้กับรอบตลาดเปิดเท่านั้น (รอบกลางคืนเริ่มไปแล้วก่อนเพิ่มตัวกรอง)
+FILTER_DATES = ["2026-12-24", "2026-12-28"]
+EMA_FAST, EMA_SLOW, RSI_N, RSI_HIGH, RSI_LOW = 9, 21, 14, 70, 30
+MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
 
 
 def universe() -> dict[str, str]:
@@ -44,7 +48,20 @@ def patch_early_closes(bars: pd.DataFrame) -> pd.DataFrame:
     return bars
 
 
-def day_trades(sym: str, bars: pd.DataFrame, spec: SymbolSpec, point: float, day: str, commission: float):
+def filter_signals(signals: list, bars: pd.DataFrame) -> list:
+    """EMA + RSI + MACD ที่ราคาปิดแท่ง M1 เดียวกับสัญญาณ (เข้าที่เปิดแท่งถัดไป) กรองเฉพาะขาเข้า"""
+    c = bars["close"]
+    fast, slow = indicators.ema(c, EMA_FAST), indicators.ema(c, EMA_SLOW)
+    r = indicators.rsi(c, RSI_N)
+    line = indicators.ema(c, MACD_FAST) - indicators.ema(c, MACD_SLOW)
+    hist = line - indicators.ema(line, MACD_SIGNAL)
+    buy = (fast > slow) & (r < RSI_HIGH) & (hist > 0)
+    sell = (fast < slow) & (r > RSI_LOW) & (hist < 0)
+    return [s for s in signals if bool((buy if s.side == "buy" else sell)[s.time])]
+
+
+def day_trades(sym: str, bars: pd.DataFrame, spec: SymbolSpec, point: float, day: str, commission: float,
+               filtered: bool = False):
     """สัญญาณและไม้สมมติเฉพาะในรอบของวันนั้น ข้อมูลก่อนหน้าใช้คำนวณกรอบเท่านั้น"""
     start, end, open_, close = WINDOWS[day]
     signals, exits = session.noise(sym, patch_early_closes(bars), open_=open_, close=close, step=1)
@@ -56,6 +73,8 @@ def day_trades(sym: str, bars: pd.DataFrame, spec: SymbolSpec, point: float, day
     spread = max(float(window["spread"].median()), 1.0) * point + commission
     exits = exits.reindex(window.index)
     signals = [s for s in signals if s.time in window.index]
+    if filtered:
+        signals = filter_signals(signals, bars)
     n = len(signals)
     b, signals, exits = stocks.close_same_day(window, signals, exits, start, end)
     limits = RiskLimits(max_drawdown_pct=100.0, max_daily_loss_pct=100.0, max_weekly_loss_pct=100.0)
@@ -75,24 +94,33 @@ def main() -> None:
 
     from bot.mt5_broker import MT5Broker
     br = MT5Broker(a.server_time, demo_only=True)
-    specs, trades, groups, rows, missing = {}, [], universe(), [], []
+    variants = [False, True] if a.date in FILTER_DATES else [False]
+    specs, groups, missing = {}, universe(), []
+    trades, rows = {v: [] for v in variants}, {v: [] for v in variants}
     for sym, group in groups.items():
         br.mt5.symbol_select(sym, True)
         try:
             info, spec = br.mt5.symbol_info(sym), br.spec(sym)
             bars = br.bars(sym, "M1", BARS)
-            got = day_trades(sym, bars, spec, info.point, a.date,
-                             stocks.COMMISSION_ROUND_TRIP if group == "หุ้นสหรัฐฯ" else 0.0)
+            commission = stocks.COMMISSION_ROUND_TRIP if group == "หุ้นสหรัฐฯ" else 0.0
+            got = {v: day_trades(sym, bars, spec, info.point, a.date, commission, v) for v in variants}
         except (RuntimeError, ZeroDivisionError, AttributeError, KeyError):
             got = None
-        if got is None:
+        if got is None or got[False] is None:
             missing.append(sym)
             continue
-        n, tr, cost = got
         specs[sym] = spec
-        trades += [(cost, t) for t in tr]
-        rows.append({"sym": sym, "group": group, "signals": n, "trades": len(tr), "cost_bps": round(cost * 1e4, 1)})
+        for v, (n, tr, cost) in got.items():
+            trades[v] += [(cost, t) for t in tr]
+            rows[v].append({"sym": sym, "group": group, "signals": n, "trades": len(tr)})
     br.mt5.shutdown()
+
+    for v in variants:
+        report(a, v, specs, groups, trades[v], rows[v], missing)
+    print("\nรอบเดียวใช้ตัดสินด่าน 1 ไม่ได้ (ต้องมีอย่างน้อย 100 ไม้และหลายวันเพื่อคิด Sharpe)")
+
+
+def report(a, filtered: bool, specs: dict, groups: dict, trades: list, rows: list, missing: list) -> None:
 
     out = Path(a.out)
     out.mkdir(exist_ok=True)
@@ -102,8 +130,9 @@ def main() -> None:
                             "reason": t.reason,
                             "net_bps": round(t.pnl / (t.lots * specs[t.symbol].contract_size) / t.entry * 1e4, 1)}
                            for t in ordered])
-    detail.to_csv(out / f"minute_{a.date}.csv", index=False)
-    print(f"รอบ {a.date}: มีข้อมูล {len(rows)} ตัว · ไม่มีข้อมูลในรอบ {len(missing)} ตัว · สัญญาณ "
+    name_csv = f"minute_{a.date}{'_filtered' if filtered else ''}.csv"
+    detail.to_csv(out / name_csv, index=False)
+    print(f"\n=== รอบ {a.date} {'กรองด้วย EMA+RSI+MACD' if filtered else 'ไม่กรอง'}: มีข้อมูล {len(rows)} ตัว · ไม่มีข้อมูลในรอบ {len(missing)} ตัว · สัญญาณ "
           f"{sum(r['signals'] for r in rows)} · ไม้สมมติ {len(ordered)}")
     if not ordered:
         return
@@ -116,8 +145,7 @@ def main() -> None:
             r.pop("by_symbol")
             r.pop("sharpe")  # วันเดียวคิด Sharpe ไม่ได้
             print(f"พอร์ต {name} ทุน {equity:,.0f}: {r}")
-    print("\nรอบเดียวใช้ตัดสินด่าน 1 ไม่ได้ (ต้องมีอย่างน้อย 100 ไม้และหลายวันเพื่อคิด Sharpe)")
-    print(f"บันทึกรายไม้ที่ {(out / f'minute_{a.date}.csv').resolve()}")
+    print(f"บันทึกรายไม้ที่ {(out / name_csv).resolve()}")
 
 
 if __name__ == "__main__":

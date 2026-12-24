@@ -257,3 +257,16 @@ def test_minute_window_only_trades_inside_the_window():
     full = minute_test.day_trades("X", bars, SPEC, 0.1, "2026-12-24", 0.0)[1]
     early = minute_test.day_trades("X", part, SPEC, 0.1, "2026-12-24", 0.0)[1]
     assert [t.entry_time for t in early] == [t.entry_time for t in full][:len(early)]
+
+
+def test_minute_filter_keeps_only_agreeing_signals():
+    import numpy as np
+
+    from scripts import minute_test
+    idx = pd.date_range("2026-12-24 14:00", periods=200, freq="1min", tz="UTC")
+    c = 100 + np.cumsum(np.tile([0.3, -0.2], 100))  # ขาขึ้นสม่ำเสมอ RSI ต่ำกว่า 70
+    bars = pd.DataFrame({"open": c, "high": c + 0.1, "low": c - 0.1, "close": c, "tick_volume": 1, "spread": 1}, index=idx)
+    sigs = [Signal(t, "X", side, 1.0, "noise_break") for t in idx[100:] for side in ("buy", "sell")]
+    kept = minute_test.filter_signals(sigs, bars)
+    assert kept and {s.side for s in kept} == {"buy"}
+    assert len(kept) < 100 and all(s in sigs for s in kept)
