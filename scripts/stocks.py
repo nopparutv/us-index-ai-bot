@@ -80,7 +80,7 @@ def close_same_day(bars: pd.DataFrame, signals: list, exits: pd.DataFrame,
 
 
 def symbol_trades(sym: str, mult: float, root: Path | None = None, commission: float = COMMISSION_ROUND_TRIP,
-                  open_: int = session.OPEN, close: int = session.CLOSE):
+                  open_: int = session.OPEN, close: int = session.CLOSE, floor: float = 0.0):
     """ไม้ทั้งหมดของ symbol บนช่วง DEV (ทุนสมมติใหญ่ ไม่มี kill switch แล้วค่อยจัดขนาดใน pool)"""
     root = root or ROOT
     spec, extra = load_spec(sym, root)
@@ -90,6 +90,7 @@ def symbol_trades(sym: str, mult: float, root: Path | None = None, commission: f
         return None
     bars = trim_sparse(bars)
     spread = max(float(bars["spread"].median()), 1.0 if commission == 0 else 0.0) * extra["point"] + commission
+    spread = max(spread, floor)
     signals, exits = session.noise(sym, bars, open_=open_, close=close)
     price = float(bars["close"].median())
     bars, signals, exits = close_same_day(bars, signals, exits, open_, close)

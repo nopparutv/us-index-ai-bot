@@ -16,6 +16,7 @@ from scripts.run_backtest import GATE
 
 ROOT = Path("data/commodities")
 MIN_SESSION = 120  # นาที
+FLOOR = {"XAUUSD": 0.20}  # spread ขั้นต่ำเป็นราคา เท่าที่ใช้ตอนทดสอบทองรอบก่อน
 
 
 def session_window(index: pd.DatetimeIndex) -> tuple[int, int] | None:
@@ -77,7 +78,7 @@ def export(server_time: str) -> None:
 
 def included() -> dict[str, tuple[int, int]]:
     t = pd.read_csv(ROOT / "coverage.csv")
-    t = t[t["included"]]
+    t = t[t["included"] & ~t["sym"].str.endswith("-F")]  # -F = สินค้าเดียวกับตัวปกติ
     to_min = lambda x: int(x[:2]) * 60 + int(x[3:])
     return {r.sym: tuple(to_min(x) for x in r.session.split("-")) for r in t.itertuples()}
 
@@ -85,10 +86,11 @@ def included() -> dict[str, tuple[int, int]]:
 def groups() -> dict[str, list[str]]:
     """symbol ที่ผ่านคัด แยกตามหมวดของ MT5"""
     t = pd.read_csv(ROOT / "coverage.csv")
-    t = t[t["included"]]
+    t = t[t["included"] & ~t["sym"].str.endswith("-F")]
     if "group" not in t:
         return {}
-    return {str(g).split("\\")[-1]: list(x["sym"]) for g, x in t.groupby("group")}
+    # ใช้ชื่อหมวดเต็ม (ตัดคำนำหน้าที่ซ้ำ) หมวด Forwards จึงไม่ทับหมวดปกติ
+    return {str(g).split("Commodities\\")[-1]: list(x["sym"]) for g, x in t.groupby("group")}
 
 
 def report(name: str, found: dict, syms_total: int, judged: bool) -> None:
@@ -122,7 +124,7 @@ def run() -> None:
     for mult in (1.0, 1.5):
         found = {}
         for s, (open_, close) in windows.items():
-            r = stocks.symbol_trades(s, mult, ROOT, 0.0, open_, close)
+            r = stocks.symbol_trades(s, mult, ROOT, 0.0, open_, close, FLOOR.get(s, 0.0))
             if r is not None and r[1]:
                 found[s] = (r[0], r[1], r[2] * mult, r[3])
         print(f"\n=== spread x{mult} ===")
