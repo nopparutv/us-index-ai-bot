@@ -37,7 +37,7 @@ def _outside(bars: pd.DataFrame, tz: str = NY, open_: int = OPEN, close: int = C
 
 
 def noise(symbol: str, m15: pd.DataFrame, lookback: int = 14, tz: str = NY, open_: int = OPEN,
-          close: int = CLOSE) -> tuple[list[Signal], pd.DataFrame]:
+          close: int = CLOSE, step: int = 30) -> tuple[list[Signal], pd.DataFrame]:
     """Noise-area momentum (Zarattini, Aziz, Barbon 2024)
     sigma = ค่าเฉลี่ย |close/open วัน - 1| ณ เวลาเดียวกันของ 14 วันก่อนหน้า
     เข้าเมื่อปิดนอกกรอบ ออกเมื่อปิดกลับเข้าใน max(กรอบบน, VWAP) / min(กรอบล่าง, VWAP)
@@ -58,7 +58,7 @@ def noise(symbol: str, m15: pd.DataFrame, lookback: int = 14, tz: str = NY, open
     typical = (s["high"] + s["low"] + s["close"]) / 3
     vwap = (typical * vol).groupby(s["day"]).cumsum() / vol.groupby(s["day"]).cumsum()
 
-    check = s["end"].isin(range(open_ + 30, close, 30)) & ub.notna()
+    check = s["end"].isin(range(open_ + 30, close, step)) & ub.notna()
     long_in = check & (s["close"] > ub)
     short_in = check & (s["close"] < lb)
     signals = []

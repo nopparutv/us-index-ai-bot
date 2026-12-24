@@ -235,3 +235,25 @@ def test_commodity_groups(tmp_path, monkeypatch):
                   {"sym": "XAUEUR", "group": "Commodities\\Gold", "included": False}]).to_csv(tmp_path / "coverage.csv", index=False)
     monkeypatch.setattr(commodities, "ROOT", tmp_path)
     assert commodities.groups() == {"Gold": ["XAUUSD"], "Silver": ["XAGUSD"]}
+
+
+def test_minute_window_only_trades_inside_the_window():
+    import numpy as np
+
+    from scripts import minute_test
+    idx = pd.date_range("2026-12-01", "2026-12-28 23:59", freq="1min", tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+    drift = np.where(idx >= pd.Timestamp("2026-12-23", tz="UTC"), 0.2, 0.0)  # ให้มีการทะลุกรอบในวันที่ทดสอบ
+    c = 5000 + np.cumsum(np.random.default_rng(5).normal(0, 1, len(idx)) + drift)
+    bars = pd.DataFrame({"open": c, "high": c + 0.5, "low": c - 0.5, "close": c, "tick_volume": 10, "spread": 4}, index=idx)
+    for day, (start, end, *_) in minute_test.WINDOWS.items():
+        n, trades, _ = minute_test.day_trades("X", bars, SPEC, 0.1, day, 0.0)
+        assert n > 0 and trades
+        for t in trades:
+            for when in (t.entry_time, t.exit_time):
+                local = when.tz_convert("America/New_York")
+                assert str(local.date()) == day and start <= local.hour * 60 + local.minute <= end
+    part = bars[bars.index <= pd.Timestamp("2026-12-24 16:00", tz="UTC")]
+    full = minute_test.day_trades("X", bars, SPEC, 0.1, "2026-12-24", 0.0)[1]
+    early = minute_test.day_trades("X", part, SPEC, 0.1, "2026-12-24", 0.0)[1]
+    assert [t.entry_time for t in early] == [t.entry_time for t in full][:len(early)]
