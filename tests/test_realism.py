@@ -282,3 +282,20 @@ def test_minute_patch_edges_only_fills_missing_open_and_close():
     assert (local[0].hour, local[0].minute, out["close"].iloc[0]) == (9, 30, 100.0)
     assert (local[-1].hour, local[-1].minute, out["open"].iloc[-1]) == (15, 59, 100.5)
     assert len(minute_test.patch_edges(out, 570, 960)) == len(out)
+
+
+def test_minute_user_exits_skip_wrong_side_of_ema200_and_set_swing_stop():
+    import numpy as np
+
+    from scripts import minute_test
+    idx = pd.date_range("2026-12-24 14:00", periods=600, freq="1min", tz="UTC")
+    c = 100 + np.arange(600) * 0.05 + np.tile([0.0, 0.2, 0.4, 0.1, -0.2, 0.1], 100)
+    bars = pd.DataFrame({"open": c, "high": c + 0.1, "low": c - 0.1, "close": c, "tick_volume": 1, "spread": 1}, index=idx)
+    sigs = [Signal(t, "X", side, 99.0, "noise_break") for t in idx[300:] for side in ("buy", "sell")]
+    kept, exits = minute_test.user_exits(sigs, bars, 0, 1440, 0.01)
+    assert {s.side for s in kept} == {"buy"} and len(kept) == 300
+    assert all(0 < s.stop_distance < 5 for s in kept)
+    assert exits.loc[idx[300:], "buy"].any() and not exits.loc[idx[300:], "buy"].all()
+    # ค่าของ stop ที่เวลา t ต้องไม่ขึ้นกับแท่งหลัง t
+    cut, _ = minute_test.user_exits([s for s in sigs if s.time <= idx[400]], bars.iloc[:401], 0, 1440, 0.01)
+    assert [s.stop_distance for s in cut] == [s.stop_distance for s in kept[:len(cut)]]

@@ -2,6 +2,7 @@
 คำนวณหลังจบรอบจากแท่ง M1 ของ MT5 จึงไม่ต้องเปิดเครื่องระหว่างรอบ
     python -m scripts.minute_test --date 2026-12-24 --server-time ny7"""
 import argparse
+import dataclasses
 import time
 from pathlib import Path
 
@@ -24,6 +25,11 @@ BARS = 40000  # M1 ราว 27 วัน พอสำหรับ sigma 14 ว�
 FILTER_DATES = ["2026-12-23", "2026-12-24", "2026-12-28"]
 EMA_FAST, EMA_SLOW, RSI_N, RSI_HIGH, RSI_LOW = 9, 21, 14, 70, 30
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
+# ขาออกตามที่เจ้าของโปรเจกต์กำหนด (แบบที่ 3): ใช้คู่กับตัวกรองขาเข้า รอบตลาดเปิดเท่านั้น
+EXIT_DATES = ["2026-12-24", "2026-12-28"]
+EMA_STOP, PIVOT, SWING_FALLBACK, MIN_STOP_SPREADS = 200, 2, 20, 2
+VARIANTS = {"plain": ("ไม่กรอง", ""), "filtered": ("กรองด้วย EMA+RSI+MACD", "_filtered"),
+            "exits": ("กรอง + ขาออกใหม่ (MACD, swing low, EMA200)", "_exits")}
 # รอบตลาดเปิด: สินค้าที่ไม่มีแท่งนาทีเปิด/ปิดพอดี ใช้แท่งแรก/ล่าสุดภายใน 5 นาทีแทน (รอบกลางคืนคำนวณแบบเดิม)
 EDGE_PATCH_DATES = ["2026-12-24", "2026-12-28"]
 EDGE_MINUTES = 5
@@ -84,8 +90,42 @@ def filter_signals(signals: list, bars: pd.DataFrame) -> list:
     return [s for s in signals if bool((buy if s.side == "buy" else sell)[s.time])]
 
 
+def user_exits(signals: list, bars: pd.DataFrame, open_: int, close: int, min_dist: float):
+    """ทำกำไร: MACD ตัดเส้น signal สวนทาง · ตัดขาดทุน: swing low/high ล่าสุด หรือปิดข้าม EMA200
+    ไม่เข้าไม้ที่อยู่ผิดฝั่ง EMA200 อยู่แล้ว"""
+    c, low, high = bars["close"], bars["low"], bars["high"]
+    trend = indicators.ema(c, EMA_STOP)
+    line = indicators.ema(c, MACD_FAST) - indicators.ema(c, MACD_SLOW)
+    hist = line - indicators.ema(line, MACD_SIGNAL)
+    is_low, is_high = pd.Series(True, index=bars.index), pd.Series(True, index=bars.index)
+    for k in range(1, PIVOT + 1):
+        is_low &= (low < low.shift(k)) & (low <= low.shift(-k))
+        is_high &= (high > high.shift(k)) & (high >= high.shift(-k))
+    # จุดกลับตัวรู้ได้เมื่อมีแท่งตามหลังครบ PIVOT แท่ง
+    swing_low = low.where(is_low).shift(PIVOT).ffill()
+    swing_high = high.where(is_high).shift(PIVOT).ffill()
+    recent_low, recent_high = low.rolling(SWING_FALLBACK).min(), high.rolling(SWING_FALLBACK).max()
+    kept = []
+    for s in signals:
+        t, price = s.time, c[s.time]
+        if s.side == "buy":
+            if not price > trend[t]:
+                continue
+            ref = swing_low[t] if swing_low[t] < price else recent_low[t]
+            dist = price - ref
+        else:
+            if not price < trend[t]:
+                continue
+            ref = swing_high[t] if swing_high[t] > price else recent_high[t]
+            dist = ref - price
+        kept.append(dataclasses.replace(s, stop_distance=float(max(dist, min_dist))))
+    out = session._outside(bars, open_=open_, close=close)
+    exits = pd.DataFrame({"buy": out | (hist < 0) | (c < trend), "sell": out | (hist > 0) | (c > trend)})
+    return kept, exits
+
+
 def day_trades(sym: str, bars: pd.DataFrame, spec: SymbolSpec, point: float, day: str, commission: float,
-               filtered: bool = False):
+               filtered: bool = False, new_exits: bool = False):
     """สัญญาณและไม้สมมติเฉพาะในรอบของวันนั้น ข้อมูลก่อนหน้าใช้คำนวณกรอบเท่านั้น"""
     start, end, open_, close = WINDOWS[day]
     history = patch_early_closes(bars)
@@ -98,10 +138,12 @@ def day_trades(sym: str, bars: pd.DataFrame, spec: SymbolSpec, point: float, day
     if window.empty:
         return None
     spread = max(float(window["spread"].median()), 1.0) * point + commission
-    exits = exits.reindex(window.index)
     signals = [s for s in signals if s.time in window.index]
     if filtered:
         signals = filter_signals(signals, bars)
+    if new_exits:
+        signals, exits = user_exits(signals, bars, open_, close, MIN_STOP_SPREADS * spread)
+    exits = exits.reindex(window.index)
     n = len(signals)
     b, signals, exits = stocks.close_same_day(window, signals, exits, start, end)
     limits = RiskLimits(max_drawdown_pct=100.0, max_daily_loss_pct=100.0, max_weekly_loss_pct=100.0)
@@ -121,7 +163,7 @@ def main() -> None:
 
     from bot.mt5_broker import MT5Broker
     br = MT5Broker(a.server_time, demo_only=True)
-    variants = [False, True] if a.date in FILTER_DATES else [False]
+    variants = ["plain"] + (["filtered"] if a.date in FILTER_DATES else []) + (["exits"] if a.date in EXIT_DATES else [])
     specs, groups, missing = {}, universe(), []
     trades, rows = {v: [] for v in variants}, {v: [] for v in variants}
     def fetch(sym: str, group: str):
@@ -131,10 +173,11 @@ def main() -> None:
             info, spec = br.mt5.symbol_info(sym), br.spec(sym)
             bars = br.bars(sym, "M1", BARS)
             commission = stocks.COMMISSION_ROUND_TRIP if group == "หุ้นสหรัฐฯ" else 0.0
-            got = {v: day_trades(sym, bars, spec, info.point, a.date, commission, v) for v in variants}
+            got = {v: day_trades(sym, bars, spec, info.point, a.date, commission, v != "plain", v == "exits")
+                   for v in variants}
         except (RuntimeError, ZeroDivisionError, AttributeError, KeyError) as e:
             return None, None, f"{type(e).__name__}: {e}"
-        if got[False] is None:
+        if got["plain"] is None:
             return None, None, "ไม่มีแท่ง M1 ในช่วงรอบ"
         return spec, got, None
 
@@ -169,7 +212,7 @@ def main() -> None:
     print("\nรอบเดียวใช้ตัดสินด่าน 1 ไม่ได้ (ต้องมีอย่างน้อย 100 ไม้และหลายวันเพื่อคิด Sharpe)")
 
 
-def report(a, filtered: bool, specs: dict, groups: dict, trades: list, rows: list, missing: list) -> None:
+def report(a, variant: str, specs: dict, groups: dict, trades: list, rows: list, missing: list) -> None:
 
     out = Path(a.out)
     out.mkdir(exist_ok=True)
@@ -179,9 +222,10 @@ def report(a, filtered: bool, specs: dict, groups: dict, trades: list, rows: lis
                             "reason": t.reason,
                             "net_bps": round(t.pnl / (t.lots * specs[t.symbol].contract_size) / t.entry * 1e4, 1)}
                            for t in ordered])
-    name_csv = f"minute_{a.date}{'_filtered' if filtered else ''}.csv"
+    label, suffix = VARIANTS[variant]
+    name_csv = f"minute_{a.date}{suffix}.csv"
     detail.to_csv(out / name_csv, index=False)
-    print(f"\n=== รอบ {a.date} {'กรองด้วย EMA+RSI+MACD' if filtered else 'ไม่กรอง'}: มีข้อมูล {len(rows)} ตัว · ไม่มีข้อมูลในรอบ {len(missing)} ตัว · สัญญาณ "
+    print(f"\n=== รอบ {a.date} {label}: มีข้อมูล {len(rows)} ตัว · ไม่มีข้อมูลในรอบ {len(missing)} ตัว · สัญญาณ "
           f"{sum(r['signals'] for r in rows)} · ไม้สมมติ {len(ordered)}")
     if not ordered:
         return
