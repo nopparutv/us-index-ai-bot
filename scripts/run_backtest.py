@@ -19,7 +19,9 @@ def split(df: pd.DataFrame, cut: pd.Timestamp, holdout: bool) -> pd.DataFrame:
 
 
 def sharpe(curve: pd.Series) -> float:
-    daily = curve.resample("1D").last().dropna().pct_change().dropna()
+    """ผลตอบแทนรายวันเฉพาะจันทร์-ศุกร์ คูณ sqrt(252) (ดู RULES.md การแก้ 24 ธ.ค. 2026)"""
+    daily = curve.resample("1D").last().dropna()
+    daily = daily[daily.index.dayofweek < 5].pct_change().dropna()
     return float(daily.mean() / daily.std() * np.sqrt(252)) if daily.std() > 0 else 0.0
 
 

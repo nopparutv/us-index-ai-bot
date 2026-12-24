@@ -79,7 +79,6 @@ def main() -> None:
         curve = pd.concat(curves, axis=1).ffill().bfill().sum(axis=1)
         s = backtest.summary(all_trades, curve)
         s["sharpe"] = round(sharpe(curve), 2)  # ค่าที่ใช้ตัดสิน วิธีเดียวกับ backtest
-        s["sharpe_weekdays"] = round(sharpe(curve[curve.index.dayofweek < 5]), 2)  # ดูประกอบเท่านั้น
         print(f"\n--- spread x{mult} ---\n{pd.Series(s).to_string()}")
     print(f"เกณฑ์ตัดสินวันที่ {JUDGE.date()}: Sharpe > {GATE['sharpe']}, Max DD < {GATE['max_dd_pct']}%, "
           f"อย่างน้อย {GATE['min_trades']} ไม้ ทั้ง spread x1.0 และ x1.5 (ก่อนถึงวันนั้นเป็นรายงานระหว่างทาง)")

@@ -340,3 +340,30 @@ def test_minute_mtf_variant_runs_on_one_minute_bars():
     assert n == len(trades) or n >= 0
     for t in trades:
         assert str(t.entry_time.tz_convert("America/New_York").date()) == "2026-12-24"
+
+
+def test_sharpe_ignores_weekends():
+    import numpy as np
+
+    from scripts.run_backtest import sharpe
+    days = pd.date_range("2026-01-05", periods=60, freq="B", tz="UTC")
+    curve = pd.Series(1000 * np.cumprod(1 + np.tile([0.01, -0.005, 0.002], 20)), index=days)
+    want = curve.pct_change().dropna()
+    want = want.mean() / want.std() * np.sqrt(252)
+    assert np.isclose(sharpe(curve), want) and np.isclose(sharpe(curve.resample("1D").last().ffill()), want)
+
+
+def test_noise_check_runs_on_synthetic_data(tmp_path, monkeypatch):
+    import numpy as np
+
+    from bot.data import save_bars, save_spec
+    from scripts import noise_check
+    monkeypatch.chdir(tmp_path)
+    idx = pd.date_range("2024-01-02", "2024-06-28", freq="15min", tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+    for i, s in enumerate(noise_check.INDICES):
+        c = 5000 + np.cumsum(np.random.default_rng(i).normal(0, 4, len(idx)))
+        save_bars(pd.DataFrame({"open": c, "high": c + 2, "low": c - 2, "close": c, "tick_volume": 10, "spread": 4},
+                               index=idx), s, "M15")
+        save_spec(SPEC, s, {"point": 0.1})
+    noise_check.main()

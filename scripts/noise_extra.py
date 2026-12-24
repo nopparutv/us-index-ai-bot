@@ -62,7 +62,7 @@ def portfolio(name: str, symbols: list[str], tf: str, end) -> None:
         sh = round(sharpe(curve), 2)
         ok = sh > GATE["sharpe"] and r["max_dd_pct"] < GATE["max_dd_pct"] and r["trades"] >= GATE["min_trades"]
         print(f"\n-- spread x{mult}: ไม้ {r['trades']} · net {r['net']} · PF {r['profit_factor']} · "
-              f"DD {r['max_dd_pct']} · Sharpe {sh} (เฉพาะวันธรรมดา {sharpe(curve[curve.index.dayofweek < 5]):.2f}) · "
+              f"DD {r['max_dd_pct']} · Sharpe {sh} · "
               f"ผ่านด่าน 1: {ok}")
         print(pd.DataFrame(rows).to_string(index=False))
 
