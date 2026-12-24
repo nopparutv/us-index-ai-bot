@@ -203,3 +203,35 @@ def test_stock_trades_close_the_same_day_without_after_hours_bars():
     trades, _ = backtest.run(bars, signals, SPEC, RiskManager(RiskLimits()), 1e6, 0.0, exits)
     ny = "America/New_York"
     assert trades and all(t.entry_time.tz_convert(ny).date() == t.exit_time.tz_convert(ny).date() for t in trades)
+
+
+def test_commodity_session_window_and_run(tmp_path, monkeypatch, capsys):
+    from bot.data import save_bars, save_spec
+    from scripts import commodities, stocks
+    m15 = _m15(120)
+    m15.index = m15.index + (stocks.HOLDOUT_START - m15.index[len(m15) // 2]).floor("7D")
+    m15["spread"] = 2
+    local = m15.index.tz_convert("America/New_York")
+    mins = local.hour * 60 + local.minute
+    softs = m15[(mins >= 225) & (mins < 795)]  # 03:45-13:15
+    assert commodities.session_window(softs.index) == (570, 780)
+    assert commodities.session_window(m15[(mins >= 225) & (mins < 600)].index) is None
+    save_bars(softs, "SUGAR", "M15", tmp_path)
+    save_spec(SPEC, "SUGAR", {"point": 0.01}, tmp_path)
+    pd.DataFrame([{"sym": "SUGAR", "included": True, "session": "09:30-13:00"}]).to_csv(tmp_path / "coverage.csv", index=False)
+    monkeypatch.setattr(commodities, "ROOT", tmp_path)
+    monkeypatch.setattr(stocks, "universe", lambda: [])
+    _, trades, _, _ = stocks.symbol_trades("SUGAR", 1.0, tmp_path, 0.0, 570, 780)
+    ny = "America/New_York"
+    assert trades and all(t.entry_time.tz_convert(ny).date() == t.exit_time.tz_convert(ny).date() for t in trades)
+    commodities.run()
+    assert "ใช้ 1 จาก 1 ตัว" in capsys.readouterr().out
+
+
+def test_commodity_groups(tmp_path, monkeypatch):
+    from scripts import commodities
+    pd.DataFrame([{"sym": "XAUUSD", "group": "Commodities\\Gold", "included": True},
+                  {"sym": "XAGUSD", "group": "Commodities\\Silver", "included": True},
+                  {"sym": "XAUEUR", "group": "Commodities\\Gold", "included": False}]).to_csv(tmp_path / "coverage.csv", index=False)
+    monkeypatch.setattr(commodities, "ROOT", tmp_path)
+    assert commodities.groups() == {"Gold": ["XAUUSD"], "Silver": ["XAGUSD"]}

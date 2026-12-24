@@ -57,12 +57,13 @@ def export(server_time: str) -> None:
     print(table.to_string(index=False))
 
 
-def close_same_day(bars: pd.DataFrame, signals: list, exits: pd.DataFrame):
+def close_same_day(bars: pd.DataFrame, signals: list, exits: pd.DataFrame,
+                   open_: int = session.OPEN, close: int = session.CLOSE):
     """ช่วงก่อนมีเทรด 24 ชม. (และวันปิดเร็ว) ไม่มีแท่งหลังตลาดปิด ออกที่ราคาปิดแท่งสุดท้ายของวันแทนราคาเปิดวันถัดไป
     โดยแทรกแท่งราคาคงที่ต่อท้าย ซึ่ง backtest ใช้เป็นราคา fill"""
     local = bars.index.tz_convert(session.NY)
     mins = pd.Series(local.hour * 60 + local.minute, index=bars.index)
-    inside = mins[(mins >= session.OPEN) & (mins < session.CLOSE)]
+    inside = mins[(mins >= open_) & (mins < close)]
     last = pd.DatetimeIndex(inside.index.to_series().groupby(inside.index.tz_convert(session.NY).date).max())
     pos = bars.index.get_indexer(last)
     days = pd.Series(local.date, index=bars.index)
@@ -78,18 +79,20 @@ def close_same_day(bars: pd.DataFrame, signals: list, exits: pd.DataFrame):
     return pd.concat([bars, flat]).sort_index(), signals, pd.concat([exits, flat_exits]).sort_index()
 
 
-def symbol_trades(sym: str, mult: float):
+def symbol_trades(sym: str, mult: float, root: Path | None = None, commission: float = COMMISSION_ROUND_TRIP,
+                  open_: int = session.OPEN, close: int = session.CLOSE):
     """ไม้ทั้งหมดของ symbol บนช่วง DEV (ทุนสมมติใหญ่ ไม่มี kill switch แล้วค่อยจัดขนาดใน pool)"""
-    spec, extra = load_spec(sym, ROOT)
-    bars = load_bars(sym, "M15", ROOT)
+    root = root or ROOT
+    spec, extra = load_spec(sym, root)
+    bars = load_bars(sym, "M15", root)
     bars = bars[bars.index < HOLDOUT_START]
     if len(bars) < 1000:
         return None
     bars = trim_sparse(bars)
-    spread = float(bars["spread"].median()) * extra["point"] + COMMISSION_ROUND_TRIP
-    signals, exits = session.noise(sym, bars)
+    spread = max(float(bars["spread"].median()), 1.0 if commission == 0 else 0.0) * extra["point"] + commission
+    signals, exits = session.noise(sym, bars, open_=open_, close=close)
     price = float(bars["close"].median())
-    bars, signals, exits = close_same_day(bars, signals, exits)
+    bars, signals, exits = close_same_day(bars, signals, exits, open_, close)
     limits = RiskLimits(max_drawdown_pct=100.0, max_daily_loss_pct=100.0, max_weekly_loss_pct=100.0)
     trades, _ = backtest.run(bars, signals, spec, RiskManager(limits), 1e7, spread * mult, exits)
     return spec, trades, spread / price, bars.index[0]
