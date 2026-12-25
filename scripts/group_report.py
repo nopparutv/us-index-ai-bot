@@ -1,12 +1,12 @@
-"""ผลย้อนหลังช่วง DEV แยกกลุ่ม INDEX / FOREX / STOCKS / COMMODITIES ตามที่ล็อกใน RULES.md อ่านอย่างเดียว ไม่ส่งคำสั่ง
-    python -m scripts.group_report --server-time ny7   (MT5 ใช้อ่านค่า swap ของหุ้นและโภคภัณฑ์เท่านั้น)"""
+"""ผลย้อนหลังช่วง DEV แยกกลุ่ม INDEX / FOREX / STOCKS ตามที่ล็อกใน RULES.md อ่านอย่างเดียว ไม่ส่งคำสั่ง
+    python -m scripts.group_report --server-time ny7   (MT5 ใช้อ่านค่า swap ของหุ้นเท่านั้น)"""
 import argparse
 from pathlib import Path
 
 import pandas as pd
 
 from bot.data import load_bars, load_spec, trim_sparse
-from scripts import commodities, hold_compare as hc, noise_extra, stocks
+from scripts import hold_compare as hc, noise_extra, stocks
 from scripts.noise_extra import FLOOR, HOLDOUT_START
 from scripts.run_backtest import sharpe
 
@@ -17,7 +17,6 @@ INDEX, FOREX = ["US500", "US30", "NAS100"], ["EURUSD", "GBPUSD", "USDJPY"]
 def members() -> dict[str, tuple[Path, list[str]]]:
     have = lambda root, syms: (root, [s for s in syms if (root / f"{s}_M15.csv").exists()])
     return {"INDEX": have(Path("data"), INDEX), "FOREX": have(Path("data"), FOREX),
-            "COMMODITIES": have(commodities.ROOT, list(commodities.included())),
             "STOCKS": have(stocks.ROOT, stocks.universe())}
 
 
@@ -112,7 +111,7 @@ def main() -> None:
     from bot.mt5_broker import MT5Broker
     br = MT5Broker(a.server_time, demo_only=True)
     missing = []
-    for group in ("COMMODITIES", "STOCKS"):
+    for group in ("STOCKS",):
         for sym in members()[group][1]:
             got = live_swap(br, sym)
             if got is None:

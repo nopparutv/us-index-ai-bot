@@ -12,7 +12,7 @@ from bot import backtest, indicators
 from bot.risk import RiskLimits, RiskManager, SymbolSpec
 from bot.strategies import session
 from bot.strategies.mtf import mtf
-from scripts import commodities, stocks
+from scripts import stocks
 from scripts.portfolio import pool
 
 # รอบที่ล็อก (เวลา New York): วันที่ -> (เริ่ม, จบ, เปิดรอบของกฎ, ปิดรอบของกฎ) เป็นนาที
@@ -40,9 +40,9 @@ RETRIES, RETRY_WAIT = 2, 30  # MT5 อาจยังโหลดแท่ง M1
 
 
 def universe() -> dict[str, str]:
-    """symbol -> กลุ่ม (ล็อก: ทุกตัวที่เคยทดสอบ ยกเว้น GER40 ที่กฎใช้เวลาตลาด Frankfurt)"""
+    """symbol -> กลุ่ม (ทุกตัวที่เคยทดสอบ ยกเว้น GER40 ที่กฎใช้เวลาตลาด Frankfurt
+    และสินค้าโภคภัณฑ์รวมทอง ที่เจ้าของโปรเจกต์สั่งตัดออกเมื่อ 25 ธ.ค.)"""
     out = {s: "ดัชนี" for s in INDICES} | {s: "ค่าเงิน" for s in FX}
-    out |= {s: "สินค้าโภคภัณฑ์" for s in commodities.included()}
     out |= {s: "หุ้นสหรัฐฯ" for s in stocks.universe()}
     return out
 

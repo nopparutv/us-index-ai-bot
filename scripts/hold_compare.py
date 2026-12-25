@@ -19,7 +19,7 @@ from scripts.run_backtest import sharpe
 CAPITALS = [500.0, 1000.0, 5000.0]
 MODES = {"daily": "ปิดทุกวัน", "hold": "ถือต่อ"}
 VARIANTS = {"plain": "noise", "filtered": "noise+กรอง", "exits": "กรอง+ขาออกใหม่", "mtf": "หลายกรอบเวลา"}
-DEV_SYMBOLS = ["US500", "US30", "NAS100", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]
+DEV_SYMBOLS = ["US500", "US30", "NAS100", "EURUSD", "GBPUSD", "USDJPY"]
 GROUP_NAMES = {"ดัชนี": "INDEX", "ค่าเงิน": "FOREX", "หุ้นสหรัฐฯ": "STOCKS", "สินค้าโภคภัณฑ์": "COMMODITIES"}
 START, ROUND1, ROUND2 = "2026-12-28", "2026-12-31", "2027-01-27"
 HOLIDAYS = {"2027-01-01", "2027-01-18"}
