@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from bot import backtest
 from bot.risk import RiskLimits, RiskManager, SymbolSpec
@@ -497,3 +498,19 @@ def test_hold_compare_forward_runs_with_a_fake_broker(tmp_path, monkeypatch, cap
     monkeypatch.undo()
     out = capsys.readouterr().out
     assert "=== INDEX ===" in out and "=== FOREX ===" in out and "สรุปถึง 2026-12-29" in out
+
+
+def test_gross_minus_net_equals_the_cost():
+    from scripts import gross_net as gn
+    idx = pd.date_range("2023-01-03 14:30", periods=8, freq="15min", tz="UTC")
+    c = [100.0, 100, 101, 102, 103, 103, 103, 103]
+    bars = pd.DataFrame({"open": c, "high": [x + 0.1 for x in c], "low": [x - 0.1 for x in c], "close": c}, index=idx)
+    exits = pd.DataFrame({"buy": False, "sell": False}, index=idx)
+    exits.loc[idx[3], "buy"] = True
+    signals = [Signal(idx[0], "X", "buy", 5.0, "t")]
+    rows = gn.dev_rows("INDEX", {"X": (None, bars, {"plain": (signals, exits)}, 0.2, {}, 0.0)})
+    entry = 100.0 + 0.1
+    assert len(rows) == 1
+    assert rows[0]["gross"] == pytest.approx((103 - 100) / entry * 1e4)
+    assert rows[0]["gross"] - rows[0]["net"] == pytest.approx(0.2 / entry * 1e4)
+    assert gn.case(1.0, -1.0) == "A" and gn.case(-1.0, -2.0) == "B" and gn.case(3.0, 1.0) == "net บวก"
