@@ -169,7 +169,7 @@ def build(sym: str, base: pd.DataFrame, m15: pd.DataFrame, spread: float, minute
             "adx": (adx_filter(signals, m15), exits)}
 
 
-def results(data: dict, days: list[str], groups: dict[str, str] | None = None) -> dict:
+def results(data: dict, days: list[str], groups: dict[str, str] | None = None, variants=VARIANTS) -> dict:
     """data[sym] = (spec, bars, {variant: (signals, exits)}, spread, swap, cost)
     -> {(กลุ่ม, variant, mode, capital): ...} แต่ละกลุ่มเป็นพอร์ตแยกด้วยทุนเต็มของตัวเอง "รวม" = พอร์ตเดียวทุกตัว"""
     specs = {s: v[0] for s, v in data.items()}
@@ -179,7 +179,7 @@ def results(data: dict, days: list[str], groups: dict[str, str] | None = None) -
         if sym in data:
             names.setdefault(group, set()).add(sym)
     out = {}
-    for variant in VARIANTS:
+    for variant in variants:
         for mode in MODES:
             trades = []
             for sym, (spec, bars, sets, spread, swap, cost) in data.items():
@@ -296,7 +296,8 @@ def forward(server_time: str, upto: str | None, out_dir: str) -> None:
         print(f"swap แปลงไม่ได้ (คิดเป็น 0): {' '.join(unknown)}")
 
     universe = minute_test.universe()
-    res = results(data, days, {s: GROUP_NAMES[g] for s, g in universe.items()})
+    res = results(data, days, {s: GROUP_NAMES[g] for s, g in universe.items()},
+                  [v for v in VARIANTS if v != "adx"])  # เจ้าของโปรเจกต์หยุด ADX เมื่อ 25 ธ.ค.
     rows, detail = [], []
     for (group, variant, mode, capital), (daily, taken, skipped) in res.items():
         for r in daily.to_dict("records"):

@@ -497,7 +497,7 @@ def test_hold_compare_forward_runs_with_a_fake_broker(tmp_path, monkeypatch, cap
     h.forward("ny7", None, str(tmp_path))
     monkeypatch.undo()
     out = capsys.readouterr().out
-    assert "=== INDEX ===" in out and "=== FOREX ===" in out and "สรุปถึง 2026-12-29" in out
+    assert "ADX" not in out and "=== INDEX ===" in out and "=== FOREX ===" in out and "สรุปถึง 2026-12-29" in out
 
 
 def test_gross_minus_net_equals_the_cost():
