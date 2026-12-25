@@ -367,3 +367,61 @@ def test_noise_check_runs_on_synthetic_data(tmp_path, monkeypatch):
                                index=idx), s, "M15")
         save_spec(SPEC, s, {"point": 0.1})
     noise_check.main()
+
+
+def test_hold_compare_engine_matches_backtest_and_holds_overnight():
+    import numpy as np
+
+    from bot import backtest
+    from bot.risk import RiskLimits, RiskManager
+    from bot.strategies import session as ses
+    from scripts import hold_compare as h
+    idx = pd.date_range("2026-11-02", "2026-12-18 23:45", freq="15min", tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+    c = 5000 + np.cumsum(np.random.default_rng(3).normal(0, 4, len(idx)))
+    bars = pd.DataFrame({"open": c, "high": c + 2, "low": c - 2, "close": c, "tick_volume": 10, "spread": 4}, index=idx)
+    signals, exits = ses.noise("X", bars)
+    mine = h.simulate(bars, signals, exits, 0.4, {}, "hold")
+    daily = h.simulate(bars, signals, exits, 0.4, {}, "daily")
+    assert mine and daily
+    for t in daily:
+        a, b = (x.tz_convert("America/New_York") for x in (t["entry_time"], t["exit_time"]))
+        assert a.date() == b.date() and b.hour * 60 + b.minute < 16 * 60
+    assert any(t["exit_time"] is None or t["exit_time"].date() != t["entry_time"].date() for t in mine)
+    # เมื่อเงื่อนไขออกและสัญญาณเป็นชุดเดียวกัน ผลต้องตรงกับ backtest.run
+    inside, last, _ = h.in_hours(idx, 15)
+    keep = [s for s in signals if inside[idx.get_loc(s.time)] and not last[idx.get_loc(s.time)]]
+    ex = exits.copy()
+    ex.loc[~(inside & ~last)] = False
+    limits = RiskLimits(max_drawdown_pct=100.0, max_daily_loss_pct=100.0, max_weekly_loss_pct=100.0)
+    ref, _ = backtest.run(bars, keep, SPEC, RiskManager(limits), 1e9, 0.4, ex)
+    got = [t for t in mine if t["exit_time"] is not None]
+    assert [(t.entry_time, round(t.pnl / t.lots / SPEC.contract_size, 6)) for t in ref] == \
+        [(t["entry_time"], round(t["pnl_unit"], 6)) for t in got]
+    # พอร์ตเล็กต้องไม่เปิดเกินเพดาน และสรุปรายวันรวมกำไรที่ยังไม่ปิด
+    for t in mine:
+        t.update(symbol="X", cost=0.0001)
+    days = sorted({d for d in h.in_hours(idx, 15)[2] if pd.Timestamp(d).dayofweek < 5})
+    table, taken, skipped = h.portfolio(mine, {"X": SPEC}, {"X": bars["close"]}, 5000.0, days)
+    assert taken + skipped > 0 and len(table) == len(days)
+    last_row = table.iloc[-1]
+    assert np.isclose(last_row["equity"], 5000 + table["realized"].sum() + last_row["unrealized"], atol=0.1)
+
+
+def test_hold_compare_dev_runs_on_synthetic_data(tmp_path, monkeypatch, capsys):
+    import numpy as np
+
+    from bot.data import save_bars, save_spec
+    from scripts import hold_compare as h
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(h, "DEV_SYMBOLS", ["US500", "US30"])
+    idx = pd.date_range("2024-01-02", "2024-04-30", freq="15min", tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+    for i, s in enumerate(h.DEV_SYMBOLS):
+        c = 5000 + np.cumsum(np.random.default_rng(i).normal(0, 4, len(idx)))
+        save_bars(pd.DataFrame({"open": c, "high": c + 2, "low": c - 2, "close": c, "tick_volume": 10, "spread": 4},
+                               index=idx), s, "M15")
+        save_spec(SPEC, s, {"point": 0.1, "swap_long_pct": 6.5, "swap_short_pct": -1.5})
+    h.dev()
+    out = capsys.readouterr().out
+    assert "ถือต่อ" in out and "DEV spread x1.5" in out
