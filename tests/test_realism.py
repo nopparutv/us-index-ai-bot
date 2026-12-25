@@ -431,3 +431,69 @@ def test_hold_compare_reads_old_percent_swap():
     from scripts import hold_compare as h
     assert h.swap_of({"swap_mode": 5, "swap_long_raw": -6.53, "swap_short_raw": 1.53}) == \
         {"swap_long_pct": 6.53, "swap_short_pct": -1.53}
+
+
+def test_group_report_keeps_each_group_separate(tmp_path, monkeypatch):
+    import numpy as np
+
+    from bot.data import save_bars, save_spec
+    from scripts import group_report as g
+    monkeypatch.chdir(tmp_path)
+    idx = pd.date_range("2023-01-02", "2023-04-28", freq="15min", tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+    for i, s in enumerate(["US500", "EURUSD"]):
+        c = 5000 + np.cumsum(np.random.default_rng(i).normal(0, 4, len(idx)))
+        save_bars(pd.DataFrame({"open": c, "high": c + 2, "low": c - 2, "close": c, "tick_volume": 10, "spread": 4},
+                               index=idx), s, "M15")
+        save_spec(SPEC, s, {"point": 0.1})
+    monkeypatch.setattr(g, "members", lambda: {"INDEX": (g.Path("data"), ["US500"]),
+                                               "FOREX": (g.Path("data"), ["EURUSD"])})
+    monkeypatch.setitem(g.FLOOR, "EURUSD", 0.4)
+    rows = g.capital_sets({})
+    t = pd.DataFrame(rows)
+    assert set(t["group"]) == {"INDEX", "FOREX"} and len(t) == 2 * 2 * 4 * 2 * 3
+    assert (t["symbols"] == 1).all()
+
+
+def test_hold_compare_forward_runs_with_a_fake_broker(tmp_path, monkeypatch, capsys):
+    import sys
+    import types
+
+    import numpy as np
+
+    from scripts import hold_compare as h
+    from scripts import minute_test
+    idx = pd.date_range("2026-12-01", "2026-12-29 23:59", freq="1min", tz="UTC")
+    idx = idx[idx.dayofweek < 5]
+
+    class Broker:
+        def __init__(self, *a, **k):
+            info = types.SimpleNamespace(point=0.1, swap_mode=5, swap_long=-6.5, swap_short=1.5)
+            self.mt5 = types.SimpleNamespace(symbol_select=lambda *a: True, symbol_info=lambda s: info,
+                                             shutdown=lambda: None, SYMBOL_SWAP_MODE_POINTS=1)
+
+        def spec(self, sym):
+            return SPEC
+
+        def bars(self, sym, tf, count):
+            c = 5000 + np.cumsum(np.random.default_rng(len(sym)).normal(0.01, 1, len(idx)))
+            out = pd.DataFrame({"open": c, "high": c + 0.5, "low": c - 0.5, "close": c, "tick_volume": 10,
+                                "spread": 4}, index=idx)
+            if tf == "M15":
+                out = out.resample("15min").agg({"open": "first", "high": "max", "low": "min", "close": "last",
+                                                 "tick_volume": "sum", "spread": "median"}).dropna()
+            return out
+
+    monkeypatch.setitem(sys.modules, "bot.mt5_broker", types.SimpleNamespace(MT5Broker=Broker))
+    monkeypatch.setattr(minute_test, "universe", lambda: {"US500": "ดัชนี", "EURUSD": "ค่าเงิน"})
+
+    class Clock(pd.Timestamp):
+        @classmethod
+        def now(cls, tz=None):
+            return pd.Timestamp("2026-12-30 09:00", tz="UTC")
+
+    monkeypatch.setattr(h.pd, "Timestamp", Clock)
+    h.forward("ny7", None, str(tmp_path))
+    monkeypatch.undo()
+    out = capsys.readouterr().out
+    assert "=== INDEX ===" in out and "=== FOREX ===" in out and "สรุปถึง 2026-12-29" in out

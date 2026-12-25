@@ -20,6 +20,7 @@ CAPITALS = [500.0, 1000.0, 5000.0]
 MODES = {"daily": "ปิดทุกวัน", "hold": "ถือต่อ"}
 VARIANTS = {"plain": "noise", "filtered": "noise+กรอง", "exits": "กรอง+ขาออกใหม่", "mtf": "หลายกรอบเวลา"}
 DEV_SYMBOLS = ["US500", "US30", "NAS100", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]
+GROUP_NAMES = {"ดัชนี": "INDEX", "ค่าเงิน": "FOREX", "หุ้นสหรัฐฯ": "STOCKS", "สินค้าโภคภัณฑ์": "COMMODITIES"}
 START, ROUND1, ROUND2 = "2026-12-28", "2026-12-31", "2027-01-27"
 HOLIDAYS = {"2027-01-01", "2027-01-18"}
 M1_BARS, M15_BARS = 99000, 40000
@@ -156,10 +157,15 @@ def build(sym: str, base: pd.DataFrame, m15: pd.DataFrame, spread: float, minute
     return {"plain": (signals, exits), "filtered": (kept, exits), "exits": own, "mtf": multi}
 
 
-def results(data: dict, days: list[str]) -> dict:
-    """data[sym] = (spec, bars, {variant: (signals, exits)}, spread, swap, cost) -> {(variant, mode, capital): ...}"""
+def results(data: dict, days: list[str], groups: dict[str, str] | None = None) -> dict:
+    """data[sym] = (spec, bars, {variant: (signals, exits)}, spread, swap, cost)
+    -> {(กลุ่ม, variant, mode, capital): ...} แต่ละกลุ่มเป็นพอร์ตแยกด้วยทุนเต็มของตัวเอง "รวม" = พอร์ตเดียวทุกตัว"""
     specs = {s: v[0] for s, v in data.items()}
     closes = {s: v[1]["close"] for s, v in data.items()}
+    names = {"รวม": set(data)}
+    for sym, group in (groups or {}).items():
+        if sym in data:
+            names.setdefault(group, set()).add(sym)
     out = {}
     for variant in VARIANTS:
         for mode in MODES:
@@ -169,8 +175,10 @@ def results(data: dict, days: list[str]) -> dict:
                 for t in simulate(bars, signals, exits, spread, swap, mode):
                     t.update(symbol=sym, cost=cost)
                     trades.append(t)
-            for capital in CAPITALS:
-                out[variant, mode, capital] = portfolio(trades, specs, closes, capital, days)
+            for name, members in names.items():
+                sub = [t for t in trades if t["symbol"] in members]
+                for capital in CAPITALS:
+                    out[name, variant, mode, capital] = portfolio(sub, specs, closes, capital, days)
     return out
 
 
@@ -207,7 +215,7 @@ def dev() -> None:
             sets = {v: ([s for s in sg if s.time >= start], ex) for v, (sg, ex) in sets.items()}
             data[sym] = (spec, bars, sets, spread * mult, swap, spread * mult / float(bars["close"].median()))
         rows = []
-        for (variant, mode, capital), (daily, taken, skipped) in results(data, days).items():
+        for (_, variant, mode, capital), (daily, taken, skipped) in results(data, days).items():
             curve = pd.Series(daily["equity"].to_numpy(), index=pd.DatetimeIndex(daily["date"]).tz_localize("UTC"))
             curve = pd.concat([pd.Series([capital], index=[curve.index[0] - pd.Timedelta(days=1)]), curve])
             peak = curve.cummax()
@@ -275,18 +283,21 @@ def forward(server_time: str, upto: str | None, out_dir: str) -> None:
     if unknown:
         print(f"swap แปลงไม่ได้ (คิดเป็น 0): {' '.join(unknown)}")
 
-    res = results(data, days)
+    universe = minute_test.universe()
+    res = results(data, days, {s: GROUP_NAMES[g] for s, g in universe.items()})
     rows, detail = [], []
-    for (variant, mode, capital), (daily, taken, skipped) in res.items():
+    for (group, variant, mode, capital), (daily, taken, skipped) in res.items():
         for r in daily.to_dict("records"):
-            detail.append({"variant": variant, "mode": mode, "capital": int(capital), **r})
+            detail.append({"group": group, "variant": variant, "mode": mode, "capital": int(capital), **r})
         last = daily.iloc[-1]
-        rows.append({"แบบ": VARIANTS[variant], "วิธี": MODES[mode], "ทุน": int(capital),
+        rows.append({"กลุ่ม": group, "แบบ": VARIANTS[variant], "วิธี": MODES[mode], "ทุน": int(capital),
                      "วันนี้ปิด": int(last["closed"]), "วันนี้กำไรจริง": last["realized"],
                      "ถือค้าง": int(last["open_now"]), "ยังไม่ปิด": last["unrealized"],
                      "ไม้รวม": taken, "ข้ามรวม": skipped, "ทุนตอนนี้": last["equity"],
                      "%": round((last["equity"] / capital - 1) * 100, 2)})
-    print(f"\n{pd.DataFrame(rows).to_string(index=False)}")
+    table = pd.DataFrame(rows)
+    for group, part in table.groupby("กลุ่ม", sort=False):
+        print(f"\n=== {group} ===\n{part.drop(columns='กลุ่ม').to_string(index=False)}")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(detail).to_csv(out / f"daily_{days[-1]}.csv", index=False)
