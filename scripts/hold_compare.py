@@ -177,6 +177,9 @@ def results(data: dict, days: list[str]) -> dict:
 def swap_of(extra: dict) -> dict:
     out = {k: extra[k] for k in ("swap_long_pct", "swap_short_pct") if k in extra}
     out.update({k.replace("_price", ""): extra[k] for k in ("swap_long_price", "swap_short_price") if k in extra})
+    if "swap_long_pct" not in extra and extra.get("swap_mode") in (5, 6):
+        # spec ที่ export ก่อนรองรับ swap แบบ % ต่อปี (เหมือน run_backtest)
+        out["swap_long_pct"], out["swap_short_pct"] = -extra["swap_long_raw"], -extra["swap_short_raw"]
     return out
 
 

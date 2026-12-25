@@ -425,3 +425,9 @@ def test_hold_compare_dev_runs_on_synthetic_data(tmp_path, monkeypatch, capsys):
     h.dev()
     out = capsys.readouterr().out
     assert "ถือต่อ" in out and "DEV spread x1.5" in out
+
+
+def test_hold_compare_reads_old_percent_swap():
+    from scripts import hold_compare as h
+    assert h.swap_of({"swap_mode": 5, "swap_long_raw": -6.53, "swap_short_raw": 1.53}) == \
+        {"swap_long_pct": 6.53, "swap_short_pct": -1.53}
