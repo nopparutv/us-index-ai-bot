@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from bot import indicators
 from bot.data import load_bars, load_spec, trim_sparse
 from bot.risk import RiskLimits, RiskManager, SymbolSpec
 from bot.strategies import session
@@ -18,7 +19,8 @@ from scripts.run_backtest import sharpe
 
 CAPITALS = [500.0, 1000.0, 5000.0]
 MODES = {"daily": "ปิดทุกวัน", "hold": "ถือต่อ"}
-VARIANTS = {"plain": "noise", "filtered": "noise+กรอง", "exits": "กรอง+ขาออกใหม่", "mtf": "หลายกรอบเวลา"}
+VARIANTS = {"plain": "noise", "filtered": "noise+กรอง", "exits": "กรอง+ขาออกใหม่", "mtf": "หลายกรอบเวลา", "adx": "noise+ADX"}
+ADX_N, ADX_MIN = 14, 25
 DEV_SYMBOLS = ["US500", "US30", "NAS100", "EURUSD", "GBPUSD", "USDJPY"]
 GROUP_NAMES = {"ดัชนี": "INDEX", "ค่าเงิน": "FOREX", "หุ้นสหรัฐฯ": "STOCKS", "สินค้าโภคภัณฑ์": "COMMODITIES"}
 START, ROUND1, ROUND2 = "2026-12-28", "2026-12-31", "2027-01-27"
@@ -146,15 +148,25 @@ def portfolio(trades: list[dict], specs: dict[str, SymbolSpec], closes: dict[str
     return pd.DataFrame(rows), taken, skipped
 
 
+def adx_filter(signals: list, m15: pd.DataFrame) -> list:
+    """เหลือเฉพาะสัญญาณของวันที่ ADX รายวัน ณ สิ้นวันทำการก่อนหน้า >= ADX_MIN"""
+    inside, _, days = in_hours(m15.index, 15)
+    daily = m15[inside].groupby(days[inside]).agg({"high": "max", "low": "min", "close": "last"})
+    strength = indicators.adx(daily, ADX_N).shift(1)
+    day = lambda s: s.time.tz_convert(session.NY).strftime("%Y-%m-%d")
+    return [s for s in signals if strength.get(day(s), np.nan) >= ADX_MIN]
+
+
 def build(sym: str, base: pd.DataFrame, m15: pd.DataFrame, spread: float, minute: bool) -> dict:
-    """สัญญาณและเงื่อนไขออกของทั้ง 4 แบบ"""
+    """สัญญาณและเงื่อนไขออกของทุกแบบ (แท่งวันของ ADX สร้างจาก m15)"""
     history = minute_test.patch_edges(base, session.OPEN, session.CLOSE) if minute else base
     signals, exits = session.noise(sym, history, step=1 if minute else 30)
     signals = [s for s in signals if s.time in base.index]
     kept = minute_test.filter_signals(signals, base)
     own = minute_test.user_exits(kept, base, session.OPEN, session.CLOSE, minute_test.MIN_STOP_SPREADS * spread)
     multi = mtf(sym, base, m15, minute_test.MIN_STOP_SPREADS * spread)
-    return {"plain": (signals, exits), "filtered": (kept, exits), "exits": own, "mtf": multi}
+    return {"plain": (signals, exits), "filtered": (kept, exits), "exits": own, "mtf": multi,
+            "adx": (adx_filter(signals, m15), exits)}
 
 
 def results(data: dict, days: list[str], groups: dict[str, str] | None = None) -> dict:

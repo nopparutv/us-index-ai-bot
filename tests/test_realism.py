@@ -452,7 +452,7 @@ def test_group_report_keeps_each_group_separate(tmp_path, monkeypatch):
     monkeypatch.setitem(g.FLOOR, "EURUSD", 0.4)
     rows = g.capital_sets({})
     t = pd.DataFrame(rows)
-    assert set(t["group"]) == {"INDEX", "FOREX"} and len(t) == 2 * 2 * 4 * 2 * 3
+    assert set(t["group"]) == {"INDEX", "FOREX"} and len(t) == 2 * 2 * 5 * 2 * 3
     assert (t["symbols"] == 1).all()
 
 
@@ -514,3 +514,38 @@ def test_gross_minus_net_equals_the_cost():
     assert rows[0]["gross"] == pytest.approx((103 - 100) / entry * 1e4)
     assert rows[0]["gross"] - rows[0]["net"] == pytest.approx(0.2 / entry * 1e4)
     assert gn.case(1.0, -1.0) == "A" and gn.case(-1.0, -2.0) == "B" and gn.case(3.0, 1.0) == "net บวก"
+
+
+def test_adx_filter_uses_only_the_previous_day():
+    import numpy as np
+
+    from scripts import hold_compare as h
+    idx = pd.date_range("2023-01-02", "2023-04-28", freq="15min", tz="America/New_York").tz_convert("UTC")
+    local = idx.tz_convert("America/New_York")
+    idx = idx[local.dayofweek < 5]
+    day = idx.tz_convert("America/New_York").normalize()
+    trend = 100 + np.asarray((day - day[0]).days, float)  # ขึ้นทุกวัน -> ADX สูง
+    up = pd.DataFrame({"high": trend + 1, "low": trend - 1, "close": trend}, index=idx)
+    flat = up.assign(high=101.0, low=99.0, close=100.0)
+    at = lambda d: Signal(pd.Timestamp(f"{d} 10:00", tz="America/New_York").tz_convert("UTC"), "X", "buy", 1.0, "t")
+    signals = [at("2023-01-03"), at("2023-04-03")]
+    assert h.adx_filter(signals, up) == signals[1:]  # ต้นช่วงข้อมูลยังไม่พอ
+    assert h.adx_filter(signals, flat) == []
+    changed = up.copy()
+    changed.loc[changed.index >= signals[1].time.normalize(), ["high", "low", "close"]] = 1.0
+    assert h.adx_filter(signals, changed) == signals[1:]  # ข้อมูลของวันเดียวกันและหลังจากนั้นไม่มีผล
+
+
+def test_adx_compare_has_group_and_combined_rows(tmp_path, monkeypatch):
+    import numpy as np
+
+    from scripts import adx_compare as a
+    idx = pd.date_range("2023-01-02 14:30", periods=200, freq="15min", tz="UTC")
+    c = 100 + np.arange(200) * 0.01
+    bars = pd.DataFrame({"open": c, "high": c + 0.1, "low": c - 0.1, "close": c}, index=idx)
+    exits = pd.DataFrame({"buy": False, "sell": False}, index=idx)
+    signals = [Signal(idx[1], "X", "buy", 1.0, "t")]
+    one = lambda s: {s: (SPEC, bars, {"plain": (signals, exits), "adx": ([], exits)}, 0.02, {}, 0.0)}
+    t = pd.DataFrame(a.compare({"INDEX": one("A"), "FOREX": one("B")}, 1.0))
+    assert list(t["group"].unique()) == ["INDEX", "FOREX", "รวม"] and len(t) == 3 * 2 * 2 * 4
+    assert set(a.verdict(t)["gate"]) == {"ไม่ผ่าน"}
