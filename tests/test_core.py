@@ -71,3 +71,10 @@ def test_indicators_shapes():
     c = bars()["close"]
     assert ema(c, 20).notna().sum() == len(c) - 19
     assert rsi(c, 2).dropna().between(0, 100).all()
+
+
+def test_swing_exit_mask_is_boolean_not_always_true():
+    h4 = bars(n=2400)
+    d1 = h4.resample("1D").agg({"open": "first", "high": "max", "low": "min", "close": "last"}).dropna()
+    m = swing.exit_mask(h4, d1)
+    assert m.dtype == bool and not m.all()

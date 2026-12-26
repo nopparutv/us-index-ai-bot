@@ -19,3 +19,15 @@ def atr(df: pd.DataFrame, n: int = 14) -> pd.Series:
     prev = df["close"].shift()
     tr = pd.concat([df["high"] - df["low"], (df["high"] - prev).abs(), (df["low"] - prev).abs()], axis=1).max(axis=1)
     return tr.ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
+
+
+def adx(df: pd.DataFrame, n: int = 14) -> pd.Series:
+    """ADX แบบ Wilder"""
+    up, down = df["high"].diff(), -df["low"].diff()
+    plus = up.where((up > down) & (up > 0), 0.0)
+    minus = down.where((down > up) & (down > 0), 0.0)
+    smooth = lambda s: s.ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
+    tr = atr(df, n)
+    pdi, mdi = 100 * smooth(plus) / tr, 100 * smooth(minus) / tr
+    total = pdi + mdi
+    return smooth(100 * (pdi - mdi).abs() / total.where(total > 0))

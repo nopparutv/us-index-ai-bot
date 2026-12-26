@@ -18,19 +18,25 @@ class RiskLimits:
     max_weekly_loss_pct: float = 6.0
     max_drawdown_pct: float = 15.0
     max_open_positions: int = 3
+    max_leverage: float = 2.0
 
 
 class RiskManager:
     def __init__(self, limits: RiskLimits):
         self.l = limits
 
-    def position_size(self, equity: float, stop_distance: float, spec: SymbolSpec, ai_scale: float = 1.0) -> float:
-        """คืน lot ที่ปัดลงตาม step; คืน 0 ถ้า lot ขั้นต่ำเสี่ยงเกินกำหนด"""
+    def position_size(self, equity: float, stop_distance: float, spec: SymbolSpec, ai_scale: float = 1.0,
+                      price: float | None = None, open_notional: float = 0.0) -> float:
+        """คืน lot ที่ปัดลงตาม step; คืน 0 ถ้า lot ขั้นต่ำเสี่ยงหรือใช้ leverage เกินกำหนด
+        ถ้าส่ง price มา จะจำกัดมูลค่าสถานะรวม (open_notional + ไม้ใหม่) ไม่เกิน equity * max_leverage"""
         if stop_distance <= 0 or equity <= 0:
             return 0.0
         ai_scale = min(max(ai_scale, 0.0), 1.0)  # AI ลดขนาดได้ แต่เพิ่มไม่ได้
         risk_money = equity * self.l.risk_per_trade_pct / 100 * ai_scale
         raw = risk_money / (stop_distance * spec.contract_size)
+        if price is not None:
+            room = max(equity * self.l.max_leverage - open_notional, 0.0)
+            raw = min(raw, room / (price * spec.contract_size))
         lots = math.floor(raw / spec.volume_step + 1e-9) * spec.volume_step
         lots = min(round(lots, 8), spec.volume_max)
         return lots if lots >= spec.volume_min else 0.0

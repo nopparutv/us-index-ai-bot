@@ -5,3 +5,5 @@ config/settings.yaml
 .env
 data/
 logs/
+data.zip
+forward/
